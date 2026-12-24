@@ -1,0 +1,9 @@
+[package]
+name = "blackengine-physics3d"
+version = "0.1.0"
+entry = "src/Lib.wang"
+description = "Teaching-grade 3D rigid body physics for BlackEngine: spheres, oriented boxes and infinite planes, quaternion rotation, sequential-impulse solver, sleeping, raycast, explosion impulse"
+authors = ["Neko"]
+
+[dependencies]
+wjson = { git = "https://github.com/neko233-com/wang-json", tag = "v0.1.0" }

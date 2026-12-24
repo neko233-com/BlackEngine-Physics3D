@@ -1,0 +1,271 @@
+// Physics3D behaviour tests.
+import "../src/Lib.wang" as p;
+
+fn Ground(w: p.World) -> int32 {
+    return w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+}
+
+@Test
+fn SphereFallsAndRestsOnPlane() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    let s: int32 = w.AddSphere(0.0, 8.0, 0.0, 0.5, 1.0);
+    var i: int32 = 0;
+    while (i < 600) {
+        w.StepFixed();
+        i += 1;
+    }
+    Assert(w.PosY(s) > 0.47 && w.PosY(s) < 0.56);
+    Assert(Math.Abs(w.VelY(s)) < 0.2);
+}
+
+@Test
+fn FreeFallIsGravityAccurate() {
+    let w: p.World = p.NewWorld();
+    let s: int32 = w.AddSphere(0.0, 100.0, 0.0, 0.5, 1.0);
+    var i: int32 = 0;
+    while (i < 60) {
+        w.StepFixed();
+        i += 1;
+    }
+    let fall: float64 = 100.0 - w.PosY(s);
+    Assert(fall > 4.7 && fall < 5.2);
+    Assert(w.VelY(s) < -9.6);
+}
+
+@Test
+fn BoxRestsFlatOnPlane() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    let b: int32 = w.AddBox(0.0, 5.0, 0.0, 1.0, 0.5, 1.0, 2.0);
+    var i: int32 = 0;
+    while (i < 600) {
+        w.StepFixed();
+        i += 1;
+    }
+    Assert(w.PosY(b) > 0.44 && w.PosY(b) < 0.58);
+    Assert(w.SpeedOf(b) < 0.3);
+    // still upright: quaternion close to identity
+    Assert(w.QuatW(b) > 0.98);
+}
+
+@Test
+fn BoxStackOfThreeStaysUp() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    var y: float64 = 0.25;
+    var k: int32 = 0;
+    var top: int32 = 0;
+    while (k < 3) {
+        top = w.AddBox(0.0, y, 0.0, 0.5, 0.25, 0.5, 1.0);
+        y += 0.5;
+        k += 1;
+    }
+    var i: int32 = 0;
+    while (i < 900) {
+        w.StepFixed();
+        i += 1;
+    }
+    // three boxes of half height 0.25: top centre at 1.25
+    Assert(w.PosY(top) > 1.05 && w.PosY(top) < 1.45);
+    Assert(w.SpeedOf(top) < 0.5);
+}
+
+@Test
+fn SideImpulseTipsABoxOver() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    let b: int32 = w.AddBox(0.0, 1.0, 0.0, 0.4, 1.0, 0.4, 2.0);
+    w.ApplyImpulseTo(b, 40.0, 0.0, 0.0);
+    var spun: bool = false;
+    var i: int32 = 0;
+    while (i < 600) {
+        w.StepFixed();
+        if (Math.Abs(w.AngVelZ(b)) > 0.5) { spun = true; }
+        i += 1;
+    }
+    Assert(spun);
+    Assert(w.SpeedOf(b) < 1.0);
+}
+
+@Test
+fn SphereSphereTransferMomentum() {
+    let w: p.World = p.NewWorld();
+    w.SetGravity(0.0);
+    let a: int32 = w.AddSphere(0.0, 0.0, 0.0, 0.5, 1.0);
+    let b: int32 = w.AddSphere(2.0, 0.0, 0.0, 0.5, 1.0);
+    w.SetVelocity(a, 6.0, 0.0, 0.0);
+    var i: int32 = 0;
+    while (i < 240) {
+        w.StepFixed();
+        i += 1;
+    }
+    Assert(w.VelX(b) > 1.0);
+    Assert(w.VelX(a) < w.VelX(b));
+}
+
+@Test
+fn BouncySphereBouncesBack() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    let s: int32 = w.AddSphere(0.0, 4.0, 0.0, 0.5, 1.0);
+    w.SetRestitution(s, 0.9);
+    var minY: float64 = 4.0;
+    var i: int32 = 0;
+    while (i < 300) {
+        w.StepFixed();
+        if (w.PosY(s) < minY) { minY = w.PosY(s); }
+        i += 1;
+    }
+    Assert(minY < 0.6);
+    Assert(w.PosY(s) > 1.0);
+}
+
+@Test
+fn RaycastHitsSpherePlaneAndBox() {
+    let w: p.World = p.NewWorld();
+    let s: int32 = w.AddSphere(5.0, 0.0, 0.0, 0.5, 1.0);
+    let h: p.Hit = w.Raycast(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 100.0);
+    Assert(h.Found);
+    Assert(h.Body == s);
+    Assert(h.T > 4.4 && h.T < 4.6);
+
+    let w2: p.World = p.NewWorld();
+    Ground(w2);
+    let h2: p.Hit = w2.Raycast(0.0, 5.0, 0.0, 0.0, -1.0, 0.0, 100.0);
+    Assert(h2.Found);
+    Assert(h2.T > 4.9 && h2.T < 5.1);
+    Assert(h2.NY > 0.9);
+
+    let w3: p.World = p.NewWorld();
+    let b: int32 = w3.AddBox(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0);
+    let h3: p.Hit = w3.Raycast(-5.0, 0.0, 0.0, 1.0, 0.0, 0.0, 100.0);
+    Assert(h3.Found);
+    Assert(h3.Body == b);
+    Assert(h3.T > 3.9 && h3.T < 4.1);
+}
+
+@Test
+fn RaycastMisses() {
+    let w: p.World = p.NewWorld();
+    w.AddSphere(5.0, 0.0, 0.0, 0.5, 1.0);
+    let h: p.Hit = w.Raycast(0.0, 5.0, 0.0, 1.0, 0.0, 0.0, 100.0);
+    Assert(!h.Found);
+}
+
+@Test
+fn ExplosionPushesOutwards() {
+    let w: p.World = p.NewWorld();
+    w.SetGravity(0.0);
+    let a: int32 = w.AddSphere(2.0, 0.0, 0.0, 0.3, 1.0);
+    let b: int32 = w.AddSphere(0.0, 0.0, 2.0, 0.3, 1.0);
+    w.Explode(0.0, 0.0, 0.0, 10.0, 20.0);
+    Assert(w.VelX(a) > 0.0);
+    Assert(w.VelZ(b) > 0.0);
+}
+
+@Test
+fn RockOnAnInclineSlides() {
+    let w: p.World = p.NewWorld();
+    // 20° ramp: normal tilted in the XY plane
+    let a: float64 = 0.3490658503988659;
+    w.AddPlane(0.0, 0.0, 0.0, -Math.Sin(a), Math.Cos(a), 0.0);
+    let s: int32 = w.AddSphere(0.0, 2.0, 0.0, 0.3, 1.0);
+    w.SetFriction(s, 0.05);
+    var i: int32 = 0;
+    while (i < 300) {
+        w.StepFixed();
+        i += 1;
+    }
+    // the ramp faces -x, so the ball must travel in -x and fall
+    Assert(w.PosX(s) < -0.5);
+}
+
+@Test
+fn EulerRotationChangesTheAabb() {
+    let w: p.World = p.NewWorld();
+    let b: int32 = w.AddBox(0.0, 0.0, 0.0, 1.0, 0.1, 0.1, 1.0);
+    let flat: float64 = w.Bodies.Get(b).MaxY;
+    w.SetEuler(b, 0.0, 0.0, 0.7853981633974483);
+    let tilted: float64 = w.Bodies.Get(b).MaxY;
+    Assert(tilted > flat * 5.0);
+}
+
+@Test
+fn QuaternionStaysNormalised() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    let b: int32 = w.AddBox(0.0, 3.0, 0.0, 0.5, 0.5, 0.5, 1.0);
+    w.SetEuler(b, 0.2, 0.3, 0.4);
+    w.SetAngularVelocity(b, 4.0, 3.0, 2.0);
+    var i: int32 = 0;
+    while (i < 300) {
+        w.StepFixed();
+        i += 1;
+    }
+    let qx: float64 = w.QuatX(b);
+    let qy: float64 = w.QuatY(b);
+    let qz: float64 = w.QuatZ(b);
+    let qw: float64 = w.QuatW(b);
+    let len: float64 = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+    Assert(len > 0.999 && len < 1.001);
+}
+
+@Test
+fn BodiesSleepWhenSettled() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    var i: int32 = 0;
+    while (i < 20) {
+        w.AddSphere((i % 5) as float64 * 1.5 - 3.0, 1.0 + (i / 5) as float64 * 1.2, 0.0, 0.5, 1.0);
+        i += 1;
+    }
+    var k: int32 = 0;
+    while (k < 600) {
+        w.StepFixed();
+        k += 1;
+    }
+    Assert(w.AwakeCount() < 2);
+}
+
+@Test
+fn AimSpeedHitsTheTarget() {
+    let v: List<float64> = p.AimSpeedToHit(0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 12.0, -9.81);
+    Assert(v.Len() == 3);
+    // horizontal distance 10 at 12 m/s means t = 0.833 s
+    let t: float64 = 10.0 / v.Get(0);
+    let y: float64 = v.Get(1) * t - 0.5 * 9.81 * t * t;
+    Assert(Math.Abs(y) < 0.05);
+}
+
+@Test
+fn DeterministicReplay() {
+    let a: p.World = p.NewWorld();
+    let b: p.World = p.NewWorld();
+    Build(a);
+    Build(b);
+    var i: int32 = 0;
+    while (i < 300) {
+        a.StepFixed();
+        b.StepFixed();
+        i += 1;
+    }
+    var id: int32 = 0;
+    while (id < a.BodyCount()) {
+        Assert(Math.Abs(a.PosX(id) - b.PosX(id)) < 0.0000001);
+        Assert(Math.Abs(a.PosY(id) - b.PosY(id)) < 0.0000001);
+        Assert(Math.Abs(a.PosZ(id) - b.PosZ(id)) < 0.0000001);
+        id += 1;
+    }
+}
+
+fn Build(w: p.World) {
+    Ground(w);
+    var i: int32 = 0;
+    while (i < 6) {
+        w.AddBox((i % 3) as float64 - 1.0, 0.5 + (i / 3) as float64 * 0.55, 0.0, 0.4, 0.25, 0.4, 1.0);
+        i += 1;
+    }
+    let ball: int32 = w.AddSphere(-4.0, 2.0, 0.0, 0.4, 2.0);
+    w.SetVelocity(ball, 9.0, 1.0, 0.5);
+}

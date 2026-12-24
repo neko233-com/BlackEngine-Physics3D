@@ -1,0 +1,113 @@
+import "../src/Lib.wang" as p;
+
+// Coordinates are accumulated in float64 on purpose: Wang does not coerce
+// int32 to float64 implicitly, so `(i % 12) * 0.62` is a type error.
+
+fn BenchStack(tag: string, levels: int32, cols: int32, steps: int32) {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    var x: float64 = -0.3 * (cols as float64);
+    var c: int32 = 0;
+    while (c < cols) {
+        var y: float64 = 0.26;
+        var l: int32 = 0;
+        while (l < levels) {
+            w.AddBox(x, y, 0.0, 0.5, 0.25, 0.5, 1.0);
+            y += 0.5;
+            l += 1;
+        }
+        x += 0.6;
+        c += 1;
+    }
+    let t0: int64 = Time.NowMs();
+    var i: int32 = 0;
+    while (i < steps) {
+        w.StepFixed();
+        i += 1;
+    }
+    let tot: int64 = Time.NowMs() - t0;
+    let ms: float64 = tot as float64 / (steps as float64);
+    Io.Println(tag + ": bodies=" + ToString(w.BodyCount()) + " contacts=" + ToString(w.ContactCount())
+        + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
+}
+
+fn BenchRain(tag: string, n: int32, steps: int32) {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    var x: float64 = -3.6;
+    var z: float64 = -3.6;
+    var y: float64 = 0.6;
+    var i: int32 = 0;
+    while (i < n) {
+        w.AddSphere(x, y, z, 0.25, 1.0);
+        x += 0.55;
+        if (x > 3.6) {
+            x = -3.6;
+            z += 0.55;
+        }
+        if (z > 3.6) {
+            z = -3.6;
+            y += 0.6;
+        }
+        i += 1;
+    }
+    let t0: int64 = Time.NowMs();
+    var s: int32 = 0;
+    while (s < steps) {
+        w.StepFixed();
+        s += 1;
+    }
+    let tot: int64 = Time.NowMs() - t0;
+    let ms: float64 = tot as float64 / (steps as float64);
+    Io.Println(tag + ": bodies=" + ToString(w.BodyCount()) + " contacts=" + ToString(w.ContactCount())
+        + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
+}
+
+fn BenchMix(tag: string, boxes: int32, spheres: int32, steps: int32) {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    var x: float64 = -3.7;
+    var z: float64 = -2.0;
+    var b: int32 = 0;
+    while (b < boxes) {
+        w.AddBox(x, 0.26, z, 0.5, 0.25, 0.5, 1.0);
+        x += 0.62;
+        if (x > 3.7) {
+            x = -3.7;
+            z += 0.62;
+        }
+        b += 1;
+    }
+    var sx: float64 = -3.7;
+    var sz: float64 = -2.0;
+    var sy: float64 = 3.0;
+    var s: int32 = 0;
+    while (s < spheres) {
+        w.AddSphere(sx, sy, sz, 0.25, 1.0);
+        sx += 0.62;
+        if (sx > 3.7) {
+            sx = -3.7;
+            sz += 0.62;
+        }
+        s += 1;
+    }
+    let t0: int64 = Time.NowMs();
+    var k: int32 = 0;
+    while (k < steps) {
+        w.StepFixed();
+        k += 1;
+    }
+    let tot: int64 = Time.NowMs() - t0;
+    let ms: float64 = tot as float64 / (steps as float64);
+    Io.Println(tag + ": bodies=" + ToString(w.BodyCount()) + " contacts=" + ToString(w.ContactCount())
+        + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
+}
+
+fn main() {
+    Io.Println("BlackEngine-Physics3D bench (60 Hz, 8 iterations, AOT)");
+    BenchStack("3x3 stack (9 boxes)", 3, 3, 300);
+    BenchStack("3x6 stack (18 boxes)", 3, 6, 300);
+    BenchRain("216 spheres", 216, 300);
+    BenchRain("512 spheres", 512, 300);
+    BenchMix("96 boxes + 96 spheres", 96, 96, 300);
+}

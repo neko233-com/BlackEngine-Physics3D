@@ -1,0 +1,1559 @@
+// BlackEngine-Physics — teaching-grade 3D rigid bodies.
+//
+// Scope is deliberate: spheres, oriented boxes, infinite planes. Enough for
+// physics puzzles, a Zelda-ish sandbox (crates, balls, ramps, seesaws) and a
+// classroom sandbox where the point is "the ball falls, the box tips over",
+// not CFD. No convex hulls, no trimesh, no soft bodies.
+//
+// Rotation is real: bodies carry a quaternion and an angular velocity vector,
+// friction spins boxes, boxes tip and settle on an edge.
+//
+// Solver: sequential impulses with Coulomb friction, split position correction,
+// displacement-based sleeping, sweep-and-prune broadphase on X. Deterministic.
+
+pub let SHAPE_SPHERE: int32 = 0;
+pub let SHAPE_BOX: int32 = 1;
+pub let SHAPE_PLANE: int32 = 2;
+
+pub let SLOP: float64 = 0.005;
+pub let CORRECTION: float64 = 0.35;
+pub let REST_THRESHOLD: float64 = 0.8;
+pub let SLEEP_TIME: float64 = 0.6;
+pub let SLEEP_MOVE: float64 = 0.08;
+pub let SLEEP_LINEAR: float64 = 0.35;
+pub let SLEEP_ANGULAR: float64 = 0.4;
+pub let WAKE_SPEED: float64 = 0.6;
+pub let MAX_SPEED: float64 = 120.0;
+pub let MAX_ANGVEL: float64 = 30.0;
+
+pub class Body {
+    PX: float64;
+    PY: float64;
+    PZ: float64;
+    VX: float64;
+    VY: float64;
+    VZ: float64;
+
+    QX: float64;
+    QY: float64;
+    QZ: float64;
+    QW: float64;
+
+    WX: float64;
+    WY: float64;
+    WZ: float64;
+
+    Mass: float64;
+    InvMass: float64;
+    I: float64;
+    InvI: float64;
+
+    Shape: int32;
+    Radius: float64;
+    HX: float64;
+    HY: float64;
+    HZ: float64;
+    NX: float64;   // plane normal
+    NY: float64;
+    NZ: float64;
+
+    Restitution: float64;
+    Friction: float64;
+    GravityScale: float64;
+    LinearDamping: float64;
+    AngularDamping: float64;
+
+    Static: bool;
+    Sleeping: bool;
+    SleepTimer: float64;
+
+    Tag: int32;
+    Alive: bool;
+    Moved: bool;
+
+    LastX: float64;
+    LastY: float64;
+    LastZ: float64;
+
+    MinX: float64;
+    MaxX: float64;
+    MinY: float64;
+    MaxY: float64;
+    MinZ: float64;
+    MaxZ: float64;
+
+    fn SetSphere(r: float64, mass: float64) {
+        self.Shape = SHAPE_SPHERE;
+        self.Radius = r;
+        self.HX = r;
+        self.HY = r;
+        self.HZ = r;
+        self.SetMass(mass);
+    }
+
+    fn SetBox(hx: float64, hy: float64, hz: float64, mass: float64) {
+        self.Shape = SHAPE_BOX;
+        self.HX = hx;
+        self.HY = hy;
+        self.HZ = hz;
+        self.Radius = Math.Sqrt(hx * hx + hy * hy + hz * hz);
+        self.SetMass(mass);
+    }
+
+    fn SetMass(mass: float64) {
+        if (mass <= 0.0) {
+            self.Mass = 0.0;
+            self.InvMass = 0.0;
+            self.I = 0.0;
+            self.InvI = 0.0;
+            self.Static = true;
+            return;
+        }
+        self.Mass = mass;
+        self.InvMass = 1.0 / mass;
+        self.Static = false;
+        if (self.Shape == SHAPE_SPHERE) {
+            self.I = 0.4 * mass * self.Radius * self.Radius;
+        } else {
+            // isotropic approximation of the box tensor: mean of the three axes
+            let a: float64 = self.HX * 2.0;
+            let b: float64 = self.HY * 2.0;
+            let c: float64 = self.HZ * 2.0;
+            self.I = mass * ((a * a + b * b) + (b * b + c * c) + (a * a + c * c)) / 36.0;
+        }
+        if (self.I <= 0.0) { self.I = 0.001; }
+        self.InvI = 1.0 / self.I;
+    }
+
+    fn MakeStatic() {
+        self.Mass = 0.0;
+        self.InvMass = 0.0;
+        self.I = 0.0;
+        self.InvI = 0.0;
+        self.Static = true;
+        self.Sleeping = false;
+        self.VX = 0.0;
+        self.VY = 0.0;
+        self.VZ = 0.0;
+        self.WX = 0.0;
+        self.WY = 0.0;
+        self.WZ = 0.0;
+    }
+
+    fn Wake() {
+        self.Sleeping = false;
+        self.SleepTimer = 0.0;
+        self.LastX = self.PX;
+        self.LastY = self.PY;
+        self.LastZ = self.PZ;
+    }
+
+    fn Speed() -> float64 {
+        return Math.Sqrt(self.VX * self.VX + self.VY * self.VY + self.VZ * self.VZ);
+    }
+
+    fn ApplyImpulse(ix: float64, iy: float64, iz: float64) {
+        if (self.Static) { return; }
+        self.VX += ix * self.InvMass;
+        self.VY += iy * self.InvMass;
+        self.VZ += iz * self.InvMass;
+        self.Wake();
+    }
+
+    fn ApplyImpulseAt(ix: float64, iy: float64, iz: float64, px: float64, py: float64, pz: float64) {
+        if (self.Static) { return; }
+        self.VX += ix * self.InvMass;
+        self.VY += iy * self.InvMass;
+        self.VZ += iz * self.InvMass;
+        let rx: float64 = px - self.PX;
+        let ry: float64 = py - self.PY;
+        let rz: float64 = pz - self.PZ;
+        self.WX += self.InvI * (ry * iz - rz * iy);
+        self.WY += self.InvI * (rz * ix - rx * iz);
+        self.WZ += self.InvI * (rx * iy - ry * ix);
+        self.Wake();
+    }
+
+    fn ApplyTorque(tx: float64, ty: float64, tz: float64, dt: float64) {
+        if (self.Static) { return; }
+        self.WX += self.InvI * tx * dt;
+        self.WY += self.InvI * ty * dt;
+        self.WZ += self.InvI * tz * dt;
+        self.Wake();
+    }
+
+    // Solver write path: `sign` is -1 for body A, +1 for body B of a pair.
+    fn ContactImpulse(ix: float64, iy: float64, iz: float64, rx: float64, ry: float64, rz: float64, sign: float64) {
+        if (self.Static) { return; }
+        self.VX += ix * sign * self.InvMass;
+        self.VY += iy * sign * self.InvMass;
+        self.VZ += iz * sign * self.InvMass;
+        if (self.InvI > 0.0) {
+            self.WX += sign * self.InvI * (ry * iz - rz * iy);
+            self.WY += sign * self.InvI * (rz * ix - rx * iz);
+            self.WZ += sign * self.InvI * (rx * iy - ry * ix);
+        }
+    }
+
+    // ---- rotation helpers ------------------------------------------------
+
+    // Rotation matrix rows of the unit quaternion:
+    //   r00 = 1-2(y²+z²)  r01 = 2(xy-wz)  r02 = 2(xz+wy)
+    //   r10 = 2(xy+wz)    r11 = 1-2(x²+z²) r12 = 2(yz-wx)
+    //   r20 = 2(xz-wy)    r21 = 2(yz+wx)  r22 = 1-2(x²+y²)
+    fn RotX(vx: float64, vy: float64, vz: float64) -> float64 {
+        let x: float64 = self.QX;
+        let y: float64 = self.QY;
+        let z: float64 = self.QZ;
+        let w: float64 = self.QW;
+        let r00: float64 = 1.0 - 2.0 * (y * y + z * z);
+        let r01: float64 = 2.0 * (x * y - w * z);
+        let r02: float64 = 2.0 * (x * z + w * y);
+        return r00 * vx + r01 * vy + r02 * vz;
+    }
+
+    fn RotY(vx: float64, vy: float64, vz: float64) -> float64 {
+        let x: float64 = self.QX;
+        let y: float64 = self.QY;
+        let z: float64 = self.QZ;
+        let w: float64 = self.QW;
+        let r10: float64 = 2.0 * (x * y + w * z);
+        let r11: float64 = 1.0 - 2.0 * (x * x + z * z);
+        let r12: float64 = 2.0 * (y * z - w * x);
+        return r10 * vx + r11 * vy + r12 * vz;
+    }
+
+    fn RotZ(vx: float64, vy: float64, vz: float64) -> float64 {
+        let x: float64 = self.QX;
+        let y: float64 = self.QY;
+        let z: float64 = self.QZ;
+        let w: float64 = self.QW;
+        let r20: float64 = 2.0 * (x * z - w * y);
+        let r21: float64 = 2.0 * (y * z + w * x);
+        let r22: float64 = 1.0 - 2.0 * (x * x + y * y);
+        return r20 * vx + r21 * vy + r22 * vz;
+    }
+
+    // Inverse rotation (world -> body local), i.e. R^T.
+    fn WorldToLocalX(x: float64, y: float64, z: float64) -> float64 {
+        let dx: float64 = x - self.PX;
+        let dy: float64 = y - self.PY;
+        let dz: float64 = z - self.PZ;
+        let qx: float64 = self.QX;
+        let qy: float64 = self.QY;
+        let qz: float64 = self.QZ;
+        let qw: float64 = self.QW;
+        let r00: float64 = 1.0 - 2.0 * (qy * qy + qz * qz);
+        let r10: float64 = 2.0 * (qx * qy + qw * qz);
+        let r20: float64 = 2.0 * (qx * qz - qw * qy);
+        return r00 * dx + r10 * dy + r20 * dz;
+    }
+
+    fn WorldToLocalY(x: float64, y: float64, z: float64) -> float64 {
+        let dx: float64 = x - self.PX;
+        let dy: float64 = y - self.PY;
+        let dz: float64 = z - self.PZ;
+        let qx: float64 = self.QX;
+        let qy: float64 = self.QY;
+        let qz: float64 = self.QZ;
+        let qw: float64 = self.QW;
+        let r01: float64 = 2.0 * (qx * qy - qw * qz);
+        let r11: float64 = 1.0 - 2.0 * (qx * qx + qz * qz);
+        let r21: float64 = 2.0 * (qy * qz + qw * qx);
+        return r01 * dx + r11 * dy + r21 * dz;
+    }
+
+    fn WorldToLocalZ(x: float64, y: float64, z: float64) -> float64 {
+        let dx: float64 = x - self.PX;
+        let dy: float64 = y - self.PY;
+        let dz: float64 = z - self.PZ;
+        let qx: float64 = self.QX;
+        let qy: float64 = self.QY;
+        let qz: float64 = self.QZ;
+        let qw: float64 = self.QW;
+        let r02: float64 = 2.0 * (qx * qz + qw * qy);
+        let r12: float64 = 2.0 * (qy * qz - qw * qx);
+        let r22: float64 = 1.0 - 2.0 * (qx * qx + qy * qy);
+        return r02 * dx + r12 * dy + r22 * dz;
+    }
+
+    fn IntegrateRotation(dt: float64) {
+        // q += 0.5 * w_quat * q * dt, then renormalise
+        let qx: float64 = self.QX;
+        let qy: float64 = self.QY;
+        let qz: float64 = self.QZ;
+        let qw: float64 = self.QW;
+        let nx: float64 = self.WX * 0.5 * dt;
+        let ny: float64 = self.WY * 0.5 * dt;
+        let nz: float64 = self.WZ * 0.5 * dt;
+        self.QX = qx + (nx * qw + ny * qz - nz * qy);
+        self.QY = qy + (ny * qw + nz * qx - nx * qz);
+        self.QZ = qz + (nz * qw + nx * qy - ny * qx);
+        self.QW = qw + (-nx * qx - ny * qy - nz * qz);
+        let len: float64 = Math.Sqrt(self.QX * self.QX + self.QY * self.QY + self.QZ * self.QZ + self.QW * self.QW);
+        if (len > 0.000001) {
+            let inv: float64 = 1.0 / len;
+            self.QX *= inv;
+            self.QY *= inv;
+            self.QZ *= inv;
+            self.QW *= inv;
+        } else {
+            self.QX = 0.0;
+            self.QY = 0.0;
+            self.QZ = 0.0;
+            self.QW = 1.0;
+        }
+    }
+
+    // Corner 0..7 of an oriented box in world space.
+    fn CornerX(i: int32) -> float64 {
+        let lx: float64 = self.AxisSign(i, 0) * self.HX;
+        let ly: float64 = self.AxisSign(i, 1) * self.HY;
+        let lz: float64 = self.AxisSign(i, 2) * self.HZ;
+        return self.PX + self.RotX(lx, ly, lz);
+    }
+
+    fn CornerY(i: int32) -> float64 {
+        let lx: float64 = self.AxisSign(i, 0) * self.HX;
+        let ly: float64 = self.AxisSign(i, 1) * self.HY;
+        let lz: float64 = self.AxisSign(i, 2) * self.HZ;
+        return self.PY + self.RotY(lx, ly, lz);
+    }
+
+    fn CornerZ(i: int32) -> float64 {
+        let lx: float64 = self.AxisSign(i, 0) * self.HX;
+        let ly: float64 = self.AxisSign(i, 1) * self.HY;
+        let lz: float64 = self.AxisSign(i, 2) * self.HZ;
+        return self.PZ + self.RotZ(lx, ly, lz);
+    }
+
+    fn AxisSign(i: int32, axis: int32) -> float64 {
+        let bit: int32 = (i / self.Shift(axis)) % 2;
+        if (bit == 0) { return -1.0; }
+        return 1.0;
+    }
+
+    fn Shift(n: int32) -> int32 {
+        if (n == 0) { return 1; }
+        if (n == 1) { return 2; }
+        return 4;
+    }
+
+    fn UpdateAabb() {
+        if (self.Shape == SHAPE_SPHERE) {
+            self.MinX = self.PX - self.Radius;
+            self.MaxX = self.PX + self.Radius;
+            self.MinY = self.PY - self.Radius;
+            self.MaxY = self.PY + self.Radius;
+            self.MinZ = self.PZ - self.Radius;
+            self.MaxZ = self.PZ + self.Radius;
+            return;
+        }
+        if (self.Shape == SHAPE_PLANE) {
+            self.MinX = -100000.0;
+            self.MaxX = 100000.0;
+            self.MinY = -100000.0;
+            self.MaxY = 100000.0;
+            self.MinZ = -100000.0;
+            self.MaxZ = 100000.0;
+            return;
+        }
+        let ex: float64 = Math.Abs(self.RotX(self.HX, 0.0, 0.0)) + Math.Abs(self.RotX(0.0, self.HY, 0.0)) + Math.Abs(self.RotX(0.0, 0.0, self.HZ));
+        let ey: float64 = Math.Abs(self.RotY(self.HX, 0.0, 0.0)) + Math.Abs(self.RotY(0.0, self.HY, 0.0)) + Math.Abs(self.RotY(0.0, 0.0, self.HZ));
+        let ez: float64 = Math.Abs(self.RotZ(self.HX, 0.0, 0.0)) + Math.Abs(self.RotZ(0.0, self.HY, 0.0)) + Math.Abs(self.RotZ(0.0, 0.0, self.HZ));
+        self.MinX = self.PX - ex;
+        self.MaxX = self.PX + ex;
+        self.MinY = self.PY - ey;
+        self.MaxY = self.PY + ey;
+        self.MinZ = self.PZ - ez;
+        self.MaxZ = self.PZ + ez;
+    }
+
+    fn ContainsPoint(x: float64, y: float64, z: float64) -> bool {
+        if (self.Shape == SHAPE_SPHERE) {
+            let dx: float64 = x - self.PX;
+            let dy: float64 = y - self.PY;
+            let dz: float64 = z - self.PZ;
+            return dx * dx + dy * dy + dz * dz <= self.Radius * self.Radius;
+        }
+        if (self.Shape == SHAPE_PLANE) {
+            let d: float64 = (x - self.PX) * self.NX + (y - self.PY) * self.NY + (z - self.PZ) * self.NZ;
+            return d <= 0.0;
+        }
+        let lx: float64 = self.WorldToLocalX(x, y, z);
+        let ly: float64 = self.WorldToLocalY(x, y, z);
+        let lz: float64 = self.WorldToLocalZ(x, y, z);
+        return Math.Abs(lx) <= self.HX + 0.0001 && Math.Abs(ly) <= self.HY + 0.0001 && Math.Abs(lz) <= self.HZ + 0.0001;
+    }
+}
+
+pub class Contact {
+    A: int32;
+    B: int32;
+    NX: float64;
+    NY: float64;
+    NZ: float64;
+    Depth: float64;
+    PX: float64;
+    PY: float64;
+    PZ: float64;
+    Impact: float64;
+    RAX: float64;
+    RAY: float64;
+    RAZ: float64;
+    RBX: float64;
+    RBY: float64;
+    RBZ: float64;
+    KN: float64;
+    KT: float64;
+    JN: float64;   // accumulated normal impulse this step
+    JT: float64;   // accumulated tangent impulse this step
+    // Restitution target, frozen before the solver runs. Re-deriving
+    // (1+e)*vn inside the loop makes the fixed point vn=0, i.e. every
+    // bouncing body silently turns inelastic.
+    Bias: float64;
+}
+
+pub class Hit {
+    Body: int32;
+    T: float64;
+    X: float64;
+    Y: float64;
+    Z: float64;
+    NX: float64;
+    NY: float64;
+    NZ: float64;
+    Found: bool;
+}
+
+pub class World {
+    Bodies: List<Body>;
+    Contacts: List<Contact>;
+    GravityY: float64;
+    Iterations: int32;
+    FixedDt: float64;
+    Accumulator: float64;
+    MaxSubSteps: int32;
+    SleepEnabled: bool;
+    Steps: int32;
+    Order: List<int32>;
+    SortedX: List<float64>;
+
+    fn Reset() {
+        self.Bodies.Clear();
+        self.Contacts.Clear();
+        self.Order.Clear();
+        self.SortedX.Clear();
+        self.GravityY = -9.81;
+        self.Iterations = 8;
+        self.FixedDt = 1.0 / 60.0;
+        self.Accumulator = 0.0;
+        self.MaxSubSteps = 6;
+        self.SleepEnabled = true;
+        self.Steps = 0;
+    }
+
+    fn SetGravity(gy: float64) {
+        self.GravityY = gy;
+        self.WakeAll();
+    }
+
+    fn WakeAll() {
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            self.Bodies.Get(i).Wake();
+            i += 1;
+        }
+    }
+
+    fn BodyCount() -> int32 {
+        return self.Bodies.Len();
+    }
+
+    fn AddBody() -> Body {
+        let b: Body = new Body {
+            PX: 0.0, PY: 0.0, PZ: 0.0, VX: 0.0, VY: 0.0, VZ: 0.0,
+            QX: 0.0, QY: 0.0, QZ: 0.0, QW: 1.0,
+            WX: 0.0, WY: 0.0, WZ: 0.0,
+            Mass: 0.0, InvMass: 0.0, I: 0.0, InvI: 0.0,
+            Shape: SHAPE_SPHERE, Radius: 0.0, HX: 0.0, HY: 0.0, HZ: 0.0,
+            NX: 0.0, NY: 1.0, NZ: 0.0,
+            Restitution: 0.2, Friction: 0.6, GravityScale: 1.0,
+            LinearDamping: 0.0, AngularDamping: 0.05,
+            Static: false, Sleeping: false, SleepTimer: 0.0,
+            Tag: 0, Alive: true, Moved: false,
+            LastX: 0.0, LastY: 0.0, LastZ: 0.0,
+            MinX: 0.0, MaxX: 0.0, MinY: 0.0, MaxY: 0.0, MinZ: 0.0, MaxZ: 0.0
+        };
+        return b;
+    }
+
+    fn AddSphere(x: float64, y: float64, z: float64, r: float64, mass: float64) -> int32 {
+        let b: Body = self.AddBody();
+        b.PX = x;
+        b.PY = y;
+        b.PZ = z;
+        b.LastX = x;
+        b.LastY = y;
+        b.LastZ = z;
+        b.SetSphere(r, mass);
+        b.UpdateAabb();
+        self.Bodies.Push(b);
+        return self.Bodies.Len() - 1;
+    }
+
+    fn AddBox(x: float64, y: float64, z: float64, hx: float64, hy: float64, hz: float64, mass: float64) -> int32 {
+        let b: Body = self.AddBody();
+        b.PX = x;
+        b.PY = y;
+        b.PZ = z;
+        b.LastX = x;
+        b.LastY = y;
+        b.LastZ = z;
+        b.SetBox(hx, hy, hz, mass);
+        b.UpdateAabb();
+        self.Bodies.Push(b);
+        return self.Bodies.Len() - 1;
+    }
+
+    // Infinite plane through (x,y,z) with normal (nx,ny,nz).
+    fn AddPlane(x: float64, y: float64, z: float64, nx: float64, ny: float64, nz: float64) -> int32 {
+        let b: Body = self.AddBody();
+        b.PX = x;
+        b.PY = y;
+        b.PZ = z;
+        b.NX = nx;
+        b.NY = ny;
+        b.NZ = nz;
+        b.Shape = SHAPE_PLANE;
+        b.MakeStatic();
+        b.Friction = 0.8;
+        b.Restitution = 0.1;
+        b.UpdateAabb();
+        self.Bodies.Push(b);
+        return self.Bodies.Len() - 1;
+    }
+
+    fn PosX(id: int32) -> float64 { return self.Bodies.Get(id).PX; }
+    fn PosY(id: int32) -> float64 { return self.Bodies.Get(id).PY; }
+    fn PosZ(id: int32) -> float64 { return self.Bodies.Get(id).PZ; }
+    fn VelX(id: int32) -> float64 { return self.Bodies.Get(id).VX; }
+    fn VelY(id: int32) -> float64 { return self.Bodies.Get(id).VY; }
+    fn VelZ(id: int32) -> float64 { return self.Bodies.Get(id).VZ; }
+    fn AngVelX(id: int32) -> float64 { return self.Bodies.Get(id).WX; }
+    fn AngVelY(id: int32) -> float64 { return self.Bodies.Get(id).WY; }
+    fn AngVelZ(id: int32) -> float64 { return self.Bodies.Get(id).WZ; }
+    fn QuatX(id: int32) -> float64 { return self.Bodies.Get(id).QX; }
+    fn QuatY(id: int32) -> float64 { return self.Bodies.Get(id).QY; }
+    fn QuatZ(id: int32) -> float64 { return self.Bodies.Get(id).QZ; }
+    fn QuatW(id: int32) -> float64 { return self.Bodies.Get(id).QW; }
+    fn RadiusOf(id: int32) -> float64 { return self.Bodies.Get(id).Radius; }
+    fn MassOf(id: int32) -> float64 { return self.Bodies.Get(id).Mass; }
+    fn TagOf(id: int32) -> int32 { return self.Bodies.Get(id).Tag; }
+    fn IsSleeping(id: int32) -> bool { return self.Bodies.Get(id).Sleeping; }
+    fn SpeedOf(id: int32) -> float64 { return self.Bodies.Get(id).Speed(); }
+
+    fn SetTag(id: int32, tag: int32) { self.Bodies.Get(id).Tag = tag; }
+    fn SetVelocity(id: int32, vx: float64, vy: float64, vz: float64) {
+        let b: Body = self.Bodies.Get(id);
+        b.VX = vx;
+        b.VY = vy;
+        b.VZ = vz;
+        b.Wake();
+    }
+    fn SetAngularVelocity(id: int32, wx: float64, wy: float64, wz: float64) {
+        let b: Body = self.Bodies.Get(id);
+        b.WX = wx;
+        b.WY = wy;
+        b.WZ = wz;
+        b.Wake();
+    }
+    fn SetPosition(id: int32, x: float64, y: float64, z: float64) {
+        let b: Body = self.Bodies.Get(id);
+        b.PX = x;
+        b.PY = y;
+        b.PZ = z;
+        b.UpdateAabb();
+        b.Wake();
+    }
+    fn SetRestitution(id: int32, e: float64) { self.Bodies.Get(id).Restitution = e; }
+    fn RestitutionOf(id: int32) -> float64 { return self.Bodies.Get(id).Restitution; }
+    fn SetFriction(id: int32, mu: float64) { self.Bodies.Get(id).Friction = mu; }
+    fn ApplyImpulseTo(id: int32, ix: float64, iy: float64, iz: float64) {
+        self.Bodies.Get(id).ApplyImpulse(ix, iy, iz);
+    }
+
+    // Euler angles around Y then X then Z, for authoring.
+    fn SetEuler(id: int32, rx: float64, ry: float64, rz: float64) {
+        let b: Body = self.Bodies.Get(id);
+        let cx: float64 = Math.Cos(rx * 0.5);
+        let sx: float64 = Math.Sin(rx * 0.5);
+        let cy: float64 = Math.Cos(ry * 0.5);
+        let sy: float64 = Math.Sin(ry * 0.5);
+        let cz: float64 = Math.Cos(rz * 0.5);
+        let sz: float64 = Math.Sin(rz * 0.5);
+        b.QX = sx * cy * cz + cx * sy * sz;
+        b.QY = cx * sy * cz - sx * cy * sz;
+        b.QZ = cx * cy * sz + sx * sy * cz;
+        b.QW = cx * cy * cz - sx * sy * sz;
+        b.UpdateAabb();
+        b.Wake();
+    }
+
+    fn ContactCount() -> int32 {
+        return self.Contacts.Len();
+    }
+
+    fn ContactAt(i: int32) -> Contact {
+        let c: Contact = self.Contacts.Get(i);
+        let out: Contact = new Contact {
+            A: c.A, B: c.B, NX: c.NX, NY: c.NY, NZ: c.NZ, Depth: c.Depth,
+            PX: c.PX, PY: c.PY, PZ: c.PZ, Impact: c.Impact,
+            RAX: c.RAX, RAY: c.RAY, RAZ: c.RAZ, RBX: c.RBX, RBY: c.RBY, RBZ: c.RBZ,
+            KN: c.KN, KT: c.KT, JN: c.JN, JT: c.JT, Bias: c.Bias
+        };
+        return out;
+    }
+
+    // ---- stepping -------------------------------------------------------
+
+    fn Step(dt0: float64) {
+        var dt: float64 = dt0;
+        if (dt <= 0.0) { return; }
+        if (dt > 0.25) { dt = 0.25; }
+        self.Accumulator += dt;
+        var n: int32 = 0;
+        while (self.Accumulator >= self.FixedDt && n < self.MaxSubSteps) {
+            self.StepFixed();
+            self.Accumulator -= self.FixedDt;
+            n += 1;
+        }
+        if (n == self.MaxSubSteps) { self.Accumulator = 0.0; }
+    }
+
+    // Textbook order: forces -> detect -> solve velocities -> move -> correct.
+    // Moving after the solve is what stops resting bodies from sinking a gravity
+    // step deeper every frame (the "stack slowly eats itself" bug).
+    fn StepFixed() {
+        let dt: float64 = self.FixedDt;
+        self.Contacts.Clear();
+        self.IntegrateVelocity(dt);
+        self.Broadphase();
+        self.SolveContacts();
+        self.IntegratePosition(dt);
+        self.CorrectPositions();
+        self.UpdateSleep(dt);
+        self.Steps += 1;
+    }
+
+    fn IntegrateVelocity(dt: float64) {
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive && !b.Static && !b.Sleeping) {
+                b.VY += self.GravityY * b.GravityScale * dt;
+                if (b.LinearDamping > 0.0) {
+                    let k: float64 = 1.0 / (1.0 + dt * b.LinearDamping);
+                    b.VX *= k;
+                    b.VY *= k;
+                    b.VZ *= k;
+                }
+                if (b.AngularDamping > 0.0) {
+                    let ka: float64 = 1.0 / (1.0 + dt * b.AngularDamping);
+                    b.WX *= ka;
+                    b.WY *= ka;
+                    b.WZ *= ka;
+                }
+                let sp: float64 = b.Speed();
+                if (sp > MAX_SPEED) {
+                    let s: float64 = MAX_SPEED / sp;
+                    b.VX *= s;
+                    b.VY *= s;
+                    b.VZ *= s;
+                }
+                if (b.WX > MAX_ANGVEL) { b.WX = MAX_ANGVEL; }
+                if (b.WX < -MAX_ANGVEL) { b.WX = -MAX_ANGVEL; }
+                if (b.WY > MAX_ANGVEL) { b.WY = MAX_ANGVEL; }
+                if (b.WY < -MAX_ANGVEL) { b.WY = -MAX_ANGVEL; }
+                if (b.WZ > MAX_ANGVEL) { b.WZ = MAX_ANGVEL; }
+                if (b.WZ < -MAX_ANGVEL) { b.WZ = -MAX_ANGVEL; }
+            }
+            i += 1;
+        }
+    }
+
+    fn IntegratePosition(dt: float64) {
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive && !b.Static && !b.Sleeping) {
+                b.PX += b.VX * dt;
+                b.PY += b.VY * dt;
+                b.PZ += b.VZ * dt;
+                b.IntegrateRotation(dt);
+                b.UpdateAabb();
+            }
+            i += 1;
+        }
+    }
+
+    fn Broadphase() {
+        self.Order.Clear();
+        self.SortedX.Clear();
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive) {
+                self.Order.Push(i);
+                self.SortedX.Push(b.MinX);
+            }
+            i += 1;
+        }
+        var a: int32 = 1;
+        while (a < self.Order.Len()) {
+            let keyId: int32 = self.Order.Get(a);
+            let keyX: float64 = self.SortedX.Get(a);
+            var j: int32 = a - 1;
+            while (j >= 0) {
+                if (self.SortedX.Get(j) <= keyX) { break; }
+                self.Order.Set(j + 1, self.Order.Get(j));
+                self.SortedX.Set(j + 1, self.SortedX.Get(j));
+                j -= 1;
+            }
+            self.Order.Set(j + 1, keyId);
+            self.SortedX.Set(j + 1, keyX);
+            a += 1;
+        }
+        let n: int32 = self.Order.Len();
+        var p: int32 = 0;
+        while (p < n) {
+            let ia: int32 = self.Order.Get(p);
+            let ba: Body = self.Bodies.Get(ia);
+            var q: int32 = p + 1;
+            while (q < n) {
+                let ib: int32 = self.Order.Get(q);
+                let bb: Body = self.Bodies.Get(ib);
+                if (bb.MinX > ba.MaxX) { break; }
+                if (ba.MaxY < bb.MinY || bb.MaxY < ba.MinY || ba.MaxZ < bb.MinZ || bb.MaxZ < ba.MinZ) {
+                    q += 1;
+                    continue;
+                }
+                if (!ba.Static || !bb.Static) {
+                    if (!(ba.Sleeping && bb.Sleeping)) {
+                        self.Narrow(ia, ib);
+                    }
+                }
+                q += 1;
+            }
+            p += 1;
+        }
+    }
+
+    fn PushContact(a: int32, b: int32, nx: float64, ny: float64, nz: float64, depth: float64, px: float64, py: float64, pz: float64) {
+        let c: Contact = new Contact {
+            A: a, B: b, NX: nx, NY: ny, NZ: nz, Depth: depth, PX: px, PY: py, PZ: pz, Impact: 0.0,
+            RAX: 0.0, RAY: 0.0, RAZ: 0.0, RBX: 0.0, RBY: 0.0, RBZ: 0.0, KN: 0.0, KT: 0.0,
+            JN: 0.0, JT: 0.0, Bias: 0.0
+        };
+        self.Contacts.Push(c);
+        let ba: Body = self.Bodies.Get(a);
+        let bb: Body = self.Bodies.Get(b);
+        if (ba.Sleeping && !bb.Static && !bb.Sleeping && bb.Speed() > WAKE_SPEED) { ba.Wake(); }
+        if (bb.Sleeping && !ba.Static && !ba.Sleeping && ba.Speed() > WAKE_SPEED) { bb.Wake(); }
+    }
+
+    fn Narrow(a: int32, b: int32) {
+        let ba: Body = self.Bodies.Get(a);
+        let bb: Body = self.Bodies.Get(b);
+        if (ba.Shape == SHAPE_SPHERE && bb.Shape == SHAPE_SPHERE) {
+            self.SphereSphere(a, b);
+            return;
+        }
+        if (ba.Shape == SHAPE_SPHERE && bb.Shape == SHAPE_BOX) {
+            self.SphereBox(a, b, false);
+            return;
+        }
+        if (ba.Shape == SHAPE_BOX && bb.Shape == SHAPE_SPHERE) {
+            self.SphereBox(b, a, true);
+            return;
+        }
+        if (ba.Shape == SHAPE_PLANE && bb.Shape == SHAPE_SPHERE) {
+            self.SpherePlane(b, a, true);
+            return;
+        }
+        if (ba.Shape == SHAPE_SPHERE && bb.Shape == SHAPE_PLANE) {
+            self.SpherePlane(a, b, false);
+            return;
+        }
+        if (ba.Shape == SHAPE_PLANE && bb.Shape == SHAPE_BOX) {
+            self.BoxPlane(b, a, true);
+            return;
+        }
+        if (ba.Shape == SHAPE_BOX && bb.Shape == SHAPE_PLANE) {
+            self.BoxPlane(a, b, false);
+            return;
+        }
+        if (ba.Shape == SHAPE_BOX && bb.Shape == SHAPE_BOX) {
+            self.BoxBox(a, b);
+            return;
+        }
+        // plane vs plane: nothing to do
+    }
+
+    fn SphereSphere(a: int32, b: int32) {
+        let ba: Body = self.Bodies.Get(a);
+        let bb: Body = self.Bodies.Get(b);
+        let dx: float64 = bb.PX - ba.PX;
+        let dy: float64 = bb.PY - ba.PY;
+        let dz: float64 = bb.PZ - ba.PZ;
+        let rs: float64 = ba.Radius + bb.Radius;
+        let d2: float64 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= rs * rs) { return; }
+        let d: float64 = Math.Sqrt(d2);
+        var nx: float64 = 1.0;
+        var ny: float64 = 0.0;
+        var nz: float64 = 0.0;
+        if (d > 0.00001) {
+            nx = dx / d;
+            ny = dy / d;
+            nz = dz / d;
+        }
+        let depth: float64 = rs - d;
+        let px: float64 = ba.PX + nx * (ba.Radius - depth * 0.5);
+        let py: float64 = ba.PY + ny * (ba.Radius - depth * 0.5);
+        let pz: float64 = ba.PZ + nz * (ba.Radius - depth * 0.5);
+        self.PushContact(a, b, nx, ny, nz, depth, px, py, pz);
+    }
+
+    fn SphereBox(ci: int32, bi: int32, flip: bool) {
+        let cb: Body = self.Bodies.Get(ci);
+        let bx: Body = self.Bodies.Get(bi);
+        let lx: float64 = bx.WorldToLocalX(cb.PX, cb.PY, cb.PZ);
+        let ly: float64 = bx.WorldToLocalY(cb.PX, cb.PY, cb.PZ);
+        let lz: float64 = bx.WorldToLocalZ(cb.PX, cb.PY, cb.PZ);
+        var qx: float64 = lx;
+        var qy: float64 = ly;
+        var qz: float64 = lz;
+        if (qx > bx.HX) { qx = bx.HX; }
+        if (qx < -bx.HX) { qx = -bx.HX; }
+        if (qy > bx.HY) { qy = bx.HY; }
+        if (qy < -bx.HY) { qy = -bx.HY; }
+        if (qz > bx.HZ) { qz = bx.HZ; }
+        if (qz < -bx.HZ) { qz = -bx.HZ; }
+        let ddx: float64 = lx - qx;
+        let ddy: float64 = ly - qy;
+        let ddz: float64 = lz - qz;
+        let d2: float64 = ddx * ddx + ddy * ddy + ddz * ddz;
+        if (d2 > cb.Radius * cb.Radius) { return; }
+        var nlx: float64 = 0.0;
+        var nly: float64 = 1.0;
+        var nlz: float64 = 0.0;
+        var depth: float64 = 0.0;
+        if (d2 > 0.0000001) {
+            let d: float64 = Math.Sqrt(d2);
+            nlx = ddx / d;
+            nly = ddy / d;
+            nlz = ddz / d;
+            depth = cb.Radius - d;
+        } else {
+            let ox: float64 = bx.HX - Math.Abs(lx);
+            let oy: float64 = bx.HY - Math.Abs(ly);
+            let oz: float64 = bx.HZ - Math.Abs(lz);
+            if (ox < oy && ox < oz) {
+                nlx = self.Sign(lx);
+                nly = 0.0;
+                nlz = 0.0;
+                depth = ox + cb.Radius;
+            } else if (oy < oz) {
+                nlx = 0.0;
+                nly = self.Sign(ly);
+                nlz = 0.0;
+                depth = oy + cb.Radius;
+            } else {
+                nlx = 0.0;
+                nly = 0.0;
+                nlz = self.Sign(lz);
+                depth = oz + cb.Radius;
+            }
+        }
+        // local normal (box -> circle) back to world
+        let nx: float64 = bx.RotX(nlx, nly, nlz);
+        let ny: float64 = bx.RotY(nlx, nly, nlz);
+        let nz: float64 = bx.RotZ(nlx, nly, nlz);
+        let px: float64 = bx.PX + bx.RotX(qx, qy, qz);
+        let py: float64 = bx.PY + bx.RotY(qx, qy, qz);
+        let pz: float64 = bx.PZ + bx.RotZ(qx, qy, qz);
+        if (flip) {
+            self.PushContact(bi, ci, nx, ny, nz, depth, px, py, pz);
+        } else {
+            self.PushContact(ci, bi, -nx, -ny, -nz, depth, px, py, pz);
+        }
+    }
+
+    fn Sign(v: float64) -> float64 {
+        if (v < 0.0) { return -1.0; }
+        return 1.0;
+    }
+
+    // Sphere vs infinite plane. `flip` means A is the plane.
+    fn SpherePlane(si: int32, pi: int32, flip: bool) {
+        let sb: Body = self.Bodies.Get(si);
+        let pb: Body = self.Bodies.Get(pi);
+        let d: float64 = (sb.PX - pb.PX) * pb.NX + (sb.PY - pb.PY) * pb.NY + (sb.PZ - pb.PZ) * pb.NZ;
+        if (d >= sb.Radius) { return; }
+        let depth: float64 = sb.Radius - d;
+        let px: float64 = sb.PX - pb.NX * sb.Radius;
+        let py: float64 = sb.PY - pb.NY * sb.Radius;
+        let pz: float64 = sb.PZ - pb.NZ * sb.Radius;
+        if (flip) {
+            // A is the plane: A -> B is the plane normal
+            self.PushContact(pi, si, pb.NX, pb.NY, pb.NZ, depth, px, py, pz);
+        } else {
+            self.PushContact(si, pi, -pb.NX, -pb.NY, -pb.NZ, depth, px, py, pz);
+        }
+    }
+
+    // Box vs plane: up to four corner contacts below the plane.
+    fn BoxPlane(bi: int32, pi: int32, flip: bool) {
+        let bb: Body = self.Bodies.Get(bi);
+        let pb: Body = self.Bodies.Get(pi);
+        var k: int32 = 0;
+        while (k < 8) {
+            let cx: float64 = bb.CornerX(k);
+            let cy: float64 = bb.CornerY(k);
+            let cz: float64 = bb.CornerZ(k);
+            let d: float64 = (cx - pb.PX) * pb.NX + (cy - pb.PY) * pb.NY + (cz - pb.PZ) * pb.NZ;
+            if (d < 0.0) {
+                let depth: float64 = -d;
+                if (flip) {
+                    self.PushContact(pi, bi, pb.NX, pb.NY, pb.NZ, depth, cx, cy, cz);
+                } else {
+                    self.PushContact(bi, pi, -pb.NX, -pb.NY, -pb.NZ, depth, cx, cy, cz);
+                }
+            }
+            k += 1;
+        }
+    }
+
+    // 15-axis SAT for the normal, then vertices of one box inside the other as
+    // the manifold. Flat stacks get four corners; tilted boxes get the deep one.
+    fn BoxBox(a: int32, b: int32) {
+        let ba: Body = self.Bodies.Get(a);
+        let bb: Body = self.Bodies.Get(b);
+        let dx: float64 = bb.PX - ba.PX;
+        let dy: float64 = bb.PY - ba.PY;
+        let dz: float64 = bb.PZ - ba.PZ;
+        var best: float64 = 1e30;
+        var nX: float64 = 1.0;
+        var nY: float64 = 0.0;
+        var nZ: float64 = 0.0;
+        var axis: int32 = 0;
+        // 3 axes of A, 3 of B, 9 cross products
+        var k: int32 = 0;
+        while (k < 15) {
+            var ax: float64 = 1.0;
+            var ay: float64 = 0.0;
+            var az: float64 = 0.0;
+            if (k < 3) {
+                if (k == 0) { ax = ba.RotX(1.0, 0.0, 0.0); ay = ba.RotY(1.0, 0.0, 0.0); az = ba.RotZ(1.0, 0.0, 0.0); }
+                if (k == 1) { ax = ba.RotX(0.0, 1.0, 0.0); ay = ba.RotY(0.0, 1.0, 0.0); az = ba.RotZ(0.0, 1.0, 0.0); }
+                if (k == 2) { ax = ba.RotX(0.0, 0.0, 1.0); ay = ba.RotY(0.0, 0.0, 1.0); az = ba.RotZ(0.0, 0.0, 1.0); }
+            } else if (k < 6) {
+                if (k == 3) { ax = bb.RotX(1.0, 0.0, 0.0); ay = bb.RotY(1.0, 0.0, 0.0); az = bb.RotZ(1.0, 0.0, 0.0); }
+                if (k == 4) { ax = bb.RotX(0.0, 1.0, 0.0); ay = bb.RotY(0.0, 1.0, 0.0); az = bb.RotZ(0.0, 1.0, 0.0); }
+                if (k == 5) { ax = bb.RotX(0.0, 0.0, 1.0); ay = bb.RotY(0.0, 0.0, 1.0); az = bb.RotZ(0.0, 0.0, 1.0); }
+            } else {
+                // cross of A axis i and B axis j
+                let i0: int32 = (k - 6) / 3;
+                let j0: int32 = (k - 6) % 3;
+                var axv: float64 = 0.0;
+                var ayv: float64 = 0.0;
+                var azv: float64 = 0.0;
+                if (i0 == 0) { axv = ba.RotX(1.0, 0.0, 0.0); ayv = ba.RotY(1.0, 0.0, 0.0); azv = ba.RotZ(1.0, 0.0, 0.0); }
+                if (i0 == 1) { axv = ba.RotX(0.0, 1.0, 0.0); ayv = ba.RotY(0.0, 1.0, 0.0); azv = ba.RotZ(0.0, 1.0, 0.0); }
+                if (i0 == 2) { axv = ba.RotX(0.0, 0.0, 1.0); ayv = ba.RotY(0.0, 0.0, 1.0); azv = ba.RotZ(0.0, 0.0, 1.0); }
+                var bxv: float64 = 0.0;
+                var byv: float64 = 0.0;
+                var bzv: float64 = 0.0;
+                if (j0 == 0) { bxv = bb.RotX(1.0, 0.0, 0.0); byv = bb.RotY(1.0, 0.0, 0.0); bzv = bb.RotZ(1.0, 0.0, 0.0); }
+                if (j0 == 1) { bxv = bb.RotX(0.0, 1.0, 0.0); byv = bb.RotY(0.0, 1.0, 0.0); bzv = bb.RotZ(0.0, 1.0, 0.0); }
+                if (j0 == 2) { bxv = bb.RotX(0.0, 0.0, 1.0); byv = bb.RotY(0.0, 0.0, 1.0); bzv = bb.RotZ(0.0, 0.0, 1.0); }
+                ax = ayv * bzv - azv * byv;
+                ay = azv * bxv - axv * bzv;
+                az = axv * byv - ayv * bxv;
+            }
+            let len: float64 = Math.Sqrt(ax * ax + ay * ay + az * az);
+            if (len > 0.0001) {
+                ax = ax / len;
+                ay = ay / len;
+                az = az / len;
+                let ra: float64 = self.ProjectExtent(ba, ax, ay, az);
+                let rb: float64 = self.ProjectExtent(bb, ax, ay, az);
+                let dist: float64 = dx * ax + dy * ay + dz * az;
+                let overlap: float64 = ra + rb - Math.Abs(dist);
+                if (overlap <= 0.0) { return; }
+                if (overlap < best) {
+                    best = overlap;
+                    if (dist < 0.0) {
+                        nX = -ax;
+                        nY = -ay;
+                        nZ = -az;
+                    } else {
+                        nX = ax;
+                        nY = ay;
+                        nZ = az;
+                    }
+                    axis = k;
+                }
+            }
+            k += 1;
+        }
+        // Manifold: every vertex of B inside A *and* every vertex of A inside B.
+        // Flat stacks then get four corners from each side, which is what keeps
+        // a tall pile upright without warm starting.
+        // Manifold: the deepest face of B along -n. Picking "corners of B
+        // inside A" loses half the points as soon as the boxes sit a fraction
+        // of a millimetre askew, and a two-point diagonal manifold lets the
+        // upper box rock and keep sinking. A band around the deepest corner
+        // always yields the full four for a face contact.
+        var off: float64 = best * 0.5;
+        var ax2: float64 = nX * off;
+        var ay2: float64 = nY * off;
+        var az2: float64 = nZ * off;
+        var mind: float64 = 1e30;
+        var q0: int32 = 0;
+        while (q0 < 8) {
+            let d: float64 = (bb.CornerX(q0) - ba.PX) * nX + (bb.CornerY(q0) - ba.PY) * nY + (bb.CornerZ(q0) - ba.PZ) * nZ;
+            if (d < mind) { mind = d; }
+            q0 += 1;
+        }
+        var got: int32 = 0;
+        var q1: int32 = 0;
+        while (q1 < 8) {
+            let vx: float64 = bb.CornerX(q1);
+            let vy: float64 = bb.CornerY(q1);
+            let vz: float64 = bb.CornerZ(q1);
+            let d: float64 = (vx - ba.PX) * nX + (vy - ba.PY) * nY + (vz - ba.PZ) * nZ;
+            if (d <= mind + 0.005 && got < 4) {
+                self.PushContact(a, b, nX, nY, nZ, best, vx - ax2, vy - ay2, vz - az2);
+                got += 1;
+            }
+            q1 += 1;
+        }
+        if (got > 0) { return; }
+        // fallback: deepest corner of B along -n, pulled towards the surface
+        var deep: float64 = -1e30;
+        var bix: float64 = 0.0;
+        var biy: float64 = 0.0;
+        var biz: float64 = 0.0;
+        var q: int32 = 0;
+        while (q < 8) {
+            let vx: float64 = bb.CornerX(q);
+            let vy: float64 = bb.CornerY(q);
+            let vz: float64 = bb.CornerZ(q);
+            let d: float64 = vx * nX + vy * nY + vz * nZ;
+            if (d > deep) {
+                deep = d;
+                bix = vx;
+                biy = vy;
+                biz = vz;
+            }
+            q += 1;
+        }
+        self.PushContact(a, b, nX, nY, nZ, best, bix - nX * best * 0.5, biy - nY * best * 0.5, biz - nZ * best * 0.5);
+    }
+
+    fn ProjectExtent(b: Body, ax: float64, ay: float64, az: float64) -> float64 {
+        return Math.Abs(b.RotX(1.0, 0.0, 0.0) * ax + b.RotY(1.0, 0.0, 0.0) * ay + b.RotZ(1.0, 0.0, 0.0) * az) * b.HX
+            + Math.Abs(b.RotX(0.0, 1.0, 0.0) * ax + b.RotY(0.0, 1.0, 0.0) * ay + b.RotZ(0.0, 1.0, 0.0) * az) * b.HY
+            + Math.Abs(b.RotX(0.0, 0.0, 1.0) * ax + b.RotY(0.0, 0.0, 1.0) * ay + b.RotZ(0.0, 0.0, 1.0) * az) * b.HZ;
+    }
+
+    // ---- solver ---------------------------------------------------------
+
+    fn RelVelX(b: Body, rx: float64, ry: float64, rz: float64) -> float64 {
+        return b.VX + (b.WY * rz - b.WZ * ry);
+    }
+
+    fn RelVelY(b: Body, rx: float64, ry: float64, rz: float64) -> float64 {
+        return b.VY + (b.WZ * rx - b.WX * rz);
+    }
+
+    fn RelVelZ(b: Body, rx: float64, ry: float64, rz: float64) -> float64 {
+        return b.VZ + (b.WX * ry - b.WY * rx);
+    }
+
+    fn SolveContacts() {
+        if (self.Contacts.Len() == 0) { return; }
+        var i: int32 = 0;
+        while (i < self.Contacts.Len()) {
+            let c: Contact = self.Contacts.Get(i);
+            let ba: Body = self.Bodies.Get(c.A);
+            let bb: Body = self.Bodies.Get(c.B);
+            let rax: float64 = c.PX - ba.PX;
+            let ray: float64 = c.PY - ba.PY;
+            let raz: float64 = c.PZ - ba.PZ;
+            let rbx: float64 = c.PX - bb.PX;
+            let rby: float64 = c.PY - bb.PY;
+            let rbz: float64 = c.PZ - bb.PZ;
+            c.RAX = rax;
+            c.RAY = ray;
+            c.RAZ = raz;
+            c.RBX = rbx;
+            c.RBY = rby;
+            c.RBZ = rbz;
+            let rvx: float64 = self.RelVelX(bb, rbx, rby, rbz) - self.RelVelX(ba, rax, ray, raz);
+            let rvy: float64 = self.RelVelY(bb, rbx, rby, rbz) - self.RelVelY(ba, rax, ray, raz);
+            let rvz: float64 = self.RelVelZ(bb, rbx, rby, rbz) - self.RelVelZ(ba, rax, ray, raz);
+            let vn0: float64 = rvx * c.NX + rvy * c.NY + rvz * c.NZ;
+            c.Impact = Math.Abs(vn0);
+            var bias: float64 = 0.0;
+            if (vn0 < -REST_THRESHOLD) {
+                let e0: float64 = Math.Max(ba.Restitution, bb.Restitution);
+                bias = -e0 * vn0;
+            }
+            c.Bias = bias;
+            let cx: float64 = ray * c.NZ - raz * c.NY;
+            let cy: float64 = raz * c.NX - rax * c.NZ;
+            let cz: float64 = rax * c.NY - ray * c.NX;
+            let dx: float64 = rby * c.NZ - rbz * c.NY;
+            let dy: float64 = rbz * c.NX - rbx * c.NZ;
+            let dz: float64 = rbx * c.NY - rby * c.NX;
+            c.KN = ba.InvMass + bb.InvMass + ba.InvI * (cx * cx + cy * cy + cz * cz) + bb.InvI * (dx * dx + dy * dy + dz * dz);
+            if (c.KN < 0.000001) { c.KN = 0.000001; }
+            i += 1;
+        }
+        var it: int32 = 0;
+        while (it < self.Iterations) {
+            var j: int32 = 0;
+            while (j < self.Contacts.Len()) {
+                self.SolveOne(j);
+                j += 1;
+            }
+            it += 1;
+        }
+        var fi: int32 = 0;
+        while (fi < self.Contacts.Len()) {
+            self.SolveFriction(fi);
+            fi += 1;
+        }
+    }
+
+    fn SolveOne(ci: int32) {
+        let c: Contact = self.Contacts.Get(ci);
+        let ba: Body = self.Bodies.Get(c.A);
+        let bb: Body = self.Bodies.Get(c.B);
+        if (ba.InvMass + bb.InvMass == 0.0) { return; }
+        let rax: float64 = c.RAX;
+        let ray: float64 = c.RAY;
+        let raz: float64 = c.RAZ;
+        let rbx: float64 = c.RBX;
+        let rby: float64 = c.RBY;
+        let rbz: float64 = c.RBZ;
+        let rvx: float64 = self.RelVelX(bb, rbx, rby, rbz) - self.RelVelX(ba, rax, ray, raz);
+        let rvy: float64 = self.RelVelY(bb, rbx, rby, rbz) - self.RelVelY(ba, rax, ray, raz);
+        let rvz: float64 = self.RelVelZ(bb, rbx, rby, rbz) - self.RelVelZ(ba, rax, ray, raz);
+        let vn: float64 = rvx * c.NX + rvy * c.NY + rvz * c.NZ;
+        // vn is driven to c.Bias (>= 0), not to 0: that is the bounce.
+        // Accumulated (clamped) normal impulse: the total can never press the
+        // pair together, only apart. Re-applying a fresh impulse every
+        // iteration is what injects energy into stacks.
+        var newJn: float64 = c.JN - (vn - c.Bias) / c.KN;
+        if (newJn < 0.0) { newJn = 0.0; }
+        let dJn: float64 = newJn - c.JN;
+        c.JN = newJn;
+        let jn: float64 = c.JN;
+        if (dJn != 0.0) {
+            ba.ContactImpulse(c.NX * dJn, c.NY * dJn, c.NZ * dJn, rax, ray, raz, -1.0);
+            bb.ContactImpulse(c.NX * dJn, c.NY * dJn, c.NZ * dJn, rbx, rby, rbz, 1.0);
+        }
+
+        // Friction along ONE deterministic tangent. Deriving the tangent from
+        // the current relative velocity (the textbook quick way) makes the
+        // direction flip per iteration on resting contacts, and the resulting
+        // torque noise slowly spins stacks apart.
+    }
+
+    // Friction runs ONCE per contact per step, after the normal impulses have
+    // converged. Folding it into the 8-iteration loop multiplies the friction
+    // impulse by 8 and blows stacks apart; running it on the converged
+    // velocity makes a single un-accumulated impulse both stable and enough.
+    fn SolveFriction(ci: int32) {
+        let c: Contact = self.Contacts.Get(ci);
+        let ba: Body = self.Bodies.Get(c.A);
+        let bb: Body = self.Bodies.Get(c.B);
+        if (ba.InvMass + bb.InvMass == 0.0) { return; }
+        let rax: float64 = c.RAX;
+        let ray: float64 = c.RAY;
+        let raz: float64 = c.RAZ;
+        let rbx: float64 = c.RBX;
+        let rby: float64 = c.RBY;
+        let rbz: float64 = c.RBZ;
+        let jn: float64 = c.JN;
+        if (jn <= 0.0) { return; }
+        if (c.Depth <= 0.0) { return; }
+        let rvx2: float64 = self.RelVelX(bb, rbx, rby, rbz) - self.RelVelX(ba, rax, ray, raz);
+        let rvy2: float64 = self.RelVelY(bb, rbx, rby, rbz) - self.RelVelY(ba, rax, ray, raz);
+        let rvz2: float64 = self.RelVelZ(bb, rbx, rby, rbz) - self.RelVelZ(ba, rax, ray, raz);
+        let vnd: float64 = rvx2 * c.NX + rvy2 * c.NY + rvz2 * c.NZ;
+        var tx: float64 = rvx2 - c.NX * vnd;
+        var ty: float64 = rvy2 - c.NY * vnd;
+        var tz: float64 = rvz2 - c.NZ * vnd;
+        let tlen: float64 = Math.Sqrt(tx * tx + ty * ty + tz * tz);
+        if (tlen < 0.01) { return; }
+        tx = tx / tlen;
+        ty = ty / tlen;
+        tz = tz / tlen;
+        let vt: float64 = tlen;
+        let cxt: float64 = ray * tz - raz * ty;
+        let cyt: float64 = raz * tx - rax * tz;
+        let czt: float64 = rax * ty - ray * tx;
+        let dxt: float64 = rby * tz - rbz * ty;
+        let dyt: float64 = rbz * tx - rbx * tz;
+        let dzt: float64 = rbx * ty - rby * tx;
+        let kt: float64 = ba.InvMass + bb.InvMass + ba.InvI * (cxt * cxt + cyt * cyt + czt * czt) + bb.InvI * (dxt * dxt + dyt * dyt + dzt * dzt);
+        if (kt < 0.000001) { return; }
+        let mu: float64 = Math.Sqrt(ba.Friction * bb.Friction);
+        let maxF: float64 = mu * jn;
+        var want: float64 = vt / kt;
+        if (want > maxF) { want = maxF; }
+        c.JT = want;
+        if (want > 0.0) {
+            // t points along the relative tangential velocity (B relative to
+            // A), so the impulse that removes it is -t on B and +t on A.
+            ba.ContactImpulse(-tx * want, -ty * want, -tz * want, rax, ray, raz, -1.0);
+            bb.ContactImpulse(-tx * want, -ty * want, -tz * want, rbx, rby, rbz, 1.0);
+        }
+    }
+
+    fn CorrectPositions() {
+        var i: int32 = 0;
+        while (i < self.Contacts.Len()) {
+            let c: Contact = self.Contacts.Get(i);
+            let ba: Body = self.Bodies.Get(c.A);
+            let bb: Body = self.Bodies.Get(c.B);
+            let inv: float64 = ba.InvMass + bb.InvMass;
+            if (inv > 0.0) {
+                let push: float64 = Math.Max(c.Depth - SLOP, 0.0) * CORRECTION / inv;
+                if (!ba.Static) {
+                    ba.PX -= c.NX * push * ba.InvMass;
+                    ba.PY -= c.NY * push * ba.InvMass;
+                    ba.PZ -= c.NZ * push * ba.InvMass;
+                }
+                if (!bb.Static) {
+                    bb.PX += c.NX * push * bb.InvMass;
+                    bb.PY += c.NY * push * bb.InvMass;
+                    bb.PZ += c.NZ * push * bb.InvMass;
+                }
+            }
+            i += 1;
+        }
+        var k: int32 = 0;
+        while (k < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(k);
+            if (b.Alive && !b.Static) { b.UpdateAabb(); }
+            k += 1;
+        }
+    }
+
+    fn UpdateSleep(dt: float64) {
+        if (!self.SleepEnabled) { return; }
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive && !b.Static && !b.Sleeping) {
+                let moved: float64 = Math.Abs(b.PX - b.LastX) + Math.Abs(b.PY - b.LastY) + Math.Abs(b.PZ - b.LastZ);
+                let slow: bool = Math.Abs(b.VX) < SLEEP_LINEAR && Math.Abs(b.VY) < SLEEP_LINEAR && Math.Abs(b.VZ) < SLEEP_LINEAR;
+                let spin: float64 = Math.Abs(b.WX) + Math.Abs(b.WY) + Math.Abs(b.WZ);
+                if ((moved < SLEEP_MOVE || slow) && spin < SLEEP_ANGULAR * 2.0) {
+                    b.SleepTimer += dt;
+                    if (b.SleepTimer > SLEEP_TIME) {
+                        b.Sleeping = true;
+                        b.VX = 0.0;
+                        b.VY = 0.0;
+                        b.VZ = 0.0;
+                        b.WX = 0.0;
+                        b.WY = 0.0;
+                        b.WZ = 0.0;
+                    }
+                } else {
+                    b.SleepTimer = 0.0;
+                    b.LastX = b.PX;
+                    b.LastY = b.PY;
+                    b.LastZ = b.PZ;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    // ---- queries --------------------------------------------------------
+
+    fn Raycast(ox: float64, oy: float64, oz: float64, dx: float64, dy: float64, dz: float64, maxDist: float64) -> Hit {
+        let best: Hit = new Hit { Body: -1, T: maxDist, X: 0.0, Y: 0.0, Z: 0.0, NX: 0.0, NY: 0.0, NZ: 0.0, Found: false };
+        let len: float64 = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 0.00001) { return best; }
+        let ux: float64 = dx / len;
+        let uy: float64 = dy / len;
+        let uz: float64 = dz / len;
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive) {
+                var t: float64 = -1.0;
+                var nx: float64 = 0.0;
+                var ny: float64 = 0.0;
+                var nz: float64 = 0.0;
+                if (b.Shape == SHAPE_SPHERE) {
+                    let mx: float64 = ox - b.PX;
+                    let my: float64 = oy - b.PY;
+                    let mz: float64 = oz - b.PZ;
+                    let bq: float64 = mx * ux + my * uy + mz * uz;
+                    let cq: float64 = mx * mx + my * my + mz * mz - b.Radius * b.Radius;
+                    let disc: float64 = bq * bq - cq;
+                    if (disc >= 0.0) {
+                        let sq: float64 = Math.Sqrt(disc);
+                        var tt: float64 = -bq - sq;
+                        if (tt < 0.0) { tt = -bq + sq; }
+                        if (tt >= 0.0 && tt < best.T) {
+                            t = tt;
+                            let hx: float64 = ox + ux * tt - b.PX;
+                            let hy: float64 = oy + uy * tt - b.PY;
+                            let hz: float64 = oz + uz * tt - b.PZ;
+                            let hd: float64 = Math.Sqrt(hx * hx + hy * hy + hz * hz);
+                            if (hd > 0.00001) {
+                                nx = hx / hd;
+                                ny = hy / hd;
+                                nz = hz / hd;
+                            }
+                        }
+                    }
+                } else if (b.Shape == SHAPE_PLANE) {
+                    let denom: float64 = ux * b.NX + uy * b.NY + uz * b.NZ;
+                    if (Math.Abs(denom) > 0.000001) {
+                        let num: float64 = (b.PX - ox) * b.NX + (b.PY - oy) * b.NY + (b.PZ - oz) * b.NZ;
+                        let tt: float64 = num / denom;
+                        if (tt >= 0.0 && tt < best.T) {
+                            t = tt;
+                            nx = b.NX;
+                            ny = b.NY;
+                            nz = b.NZ;
+                        }
+                    }
+                } else {
+                    // slab test in the box's local frame
+                    let lox: float64 = b.WorldToLocalX(ox, oy, oz);
+                    let loy: float64 = b.WorldToLocalY(ox, oy, oz);
+                    let loz: float64 = b.WorldToLocalZ(ox, oy, oz);
+                    let ldx: float64 = b.WorldToLocalX(ox + ux, oy + uy, oz + uz) - lox;
+                    let ldy: float64 = b.WorldToLocalY(ox + ux, oy + uy, oz + uz) - loy;
+                    let ldz: float64 = b.WorldToLocalZ(ox + ux, oy + uy, oz + uz) - loz;
+                    let hit: List<float64> = self.SlabHit(lox, loy, loz, ldx, ldy, ldz, b.HX, b.HY, b.HZ);
+                    if (hit.Len() == 3) {
+                        let tt: float64 = hit.Get(0);
+                        if (tt >= 0.0 && tt < best.T) {
+                            let ax: int32 = hit.Get(1) as int32;
+                            let sgn: float64 = hit.Get(2);
+                            t = tt;
+                            if (ax == 0) {
+                                let lx: float64 = sgn;
+                                nx = b.RotX(lx, 0.0, 0.0);
+                                ny = b.RotY(lx, 0.0, 0.0);
+                                nz = b.RotZ(lx, 0.0, 0.0);
+                            } else if (ax == 1) {
+                                nx = b.RotX(0.0, sgn, 0.0);
+                                ny = b.RotY(0.0, sgn, 0.0);
+                                nz = b.RotZ(0.0, sgn, 0.0);
+                            } else {
+                                nx = b.RotX(0.0, 0.0, sgn);
+                                ny = b.RotY(0.0, 0.0, sgn);
+                                nz = b.RotZ(0.0, 0.0, sgn);
+                            }
+                        }
+                    }
+                }
+                if (t >= 0.0 && t < best.T) {
+                    best.Body = i;
+                    best.T = t;
+                    best.X = ox + ux * t;
+                    best.Y = oy + uy * t;
+                    best.Z = oz + uz * t;
+                    best.NX = nx;
+                    best.NY = ny;
+                    best.NZ = nz;
+                    best.Found = true;
+                }
+            }
+            i += 1;
+        }
+        return best;
+    }
+
+    // Entry t plus which axis (0/1/2) and the normal sign, as a flat list.
+    fn SlabHit(ox: float64, oy: float64, oz: float64, dx: float64, dy: float64, dz: float64, hx: float64, hy: float64, hz: float64) -> List<float64> {
+        let out: List<float64> = List.New();
+        var tmin: float64 = -1e30;
+        var tmax: float64 = 1e30;
+        var axis: int32 = 0;
+        var sgn: float64 = 1.0;
+        // X slab
+        if (Math.Abs(dx) < 0.000001) {
+            if (ox > hx || ox < -hx) { return out; }
+        } else {
+            var t1: float64 = (-hx - ox) / dx;
+            var t2: float64 = (hx - ox) / dx;
+            if (t2 < t1) {
+                let tmp: float64 = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tmin) { tmin = t1; axis = 0; sgn = -self.Sign(dx); }
+            if (t2 < tmax) { tmax = t2; }
+            if (tmin > tmax) { return out; }
+        }
+        // Y slab
+        if (Math.Abs(dy) < 0.000001) {
+            if (oy > hy || oy < -hy) { return out; }
+        } else {
+            var t1: float64 = (-hy - oy) / dy;
+            var t2: float64 = (hy - oy) / dy;
+            if (t2 < t1) {
+                let tmp: float64 = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tmin) { tmin = t1; axis = 1; sgn = -self.Sign(dy); }
+            if (t2 < tmax) { tmax = t2; }
+            if (tmin > tmax) { return out; }
+        }
+        // Z slab
+        if (Math.Abs(dz) < 0.000001) {
+            if (oz > hz || oz < -hz) { return out; }
+        } else {
+            var t1: float64 = (-hz - oz) / dz;
+            var t2: float64 = (hz - oz) / dz;
+            if (t2 < t1) {
+                let tmp: float64 = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tmin) { tmin = t1; axis = 2; sgn = -self.Sign(dz); }
+            if (t2 < tmax) { tmax = t2; }
+            if (tmin > tmax) { return out; }
+        }
+        if (tmax < 0.0) { return out; }
+        out.Push(tmin);
+        out.Push(axis as float64);
+        out.Push(sgn);
+        return out;
+    }
+
+    fn PointBodies(x: float64, y: float64, z: float64) -> List<int32> {
+        let out: List<int32> = List.New();
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive && b.ContainsPoint(x, y, z)) { out.Push(i); }
+            i += 1;
+        }
+        return out;
+    }
+
+    fn Explode(x: float64, y: float64, z: float64, radius: float64, strength: float64) {
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive && !b.Static) {
+                let dx: float64 = b.PX - x;
+                let dy: float64 = b.PY - y;
+                let dz: float64 = b.PZ - z;
+                let d: float64 = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (d < radius) {
+                    var nx: float64 = 0.0;
+                    var ny: float64 = 1.0;
+                    var nz: float64 = 0.0;
+                    if (d > 0.0001) {
+                        nx = dx / d;
+                        ny = dy / d;
+                        nz = dz / d;
+                    }
+                    let falloff: float64 = 1.0 - d / radius;
+                    let mag: float64 = strength * falloff * falloff;
+                    b.ApplyImpulse(nx * mag, ny * mag, nz * mag);
+                }
+            }
+            i += 1;
+        }
+    }
+
+    fn KineticEnergy() -> float64 {
+        var e: float64 = 0.0;
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive && !b.Static && !b.Sleeping) {
+                e += 0.5 * b.Mass * (b.VX * b.VX + b.VY * b.VY + b.VZ * b.VZ);
+                e += 0.5 * b.I * (b.WX * b.WX + b.WY * b.WY + b.WZ * b.WZ);
+            }
+            i += 1;
+        }
+        return e;
+    }
+
+    fn AwakeCount() -> int32 {
+        var n: int32 = 0;
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive && !b.Static && !b.Sleeping) { n += 1; }
+            i += 1;
+        }
+        return n;
+    }
+}
+
+pub fn NewWorld() -> World {
+    let w: World = new World {
+        Bodies: List.New(), Contacts: List.New(),
+        GravityY: -9.81, Iterations: 8, FixedDt: 1.0 / 60.0,
+        Accumulator: 0.0, MaxSubSteps: 6, SleepEnabled: true, Steps: 0,
+        Order: List.New(), SortedX: List.New()
+    };
+    return w;
+}
+
+// Throwing helpers: launch velocity for a lobbed projectile, and the arc points.
+pub fn PredictArc(x: float64, y: float64, z: float64, vx: float64, vy: float64, vz: float64, gy: float64, steps: int32, dt: float64) -> List<float64> {
+    let out: List<float64> = List.New();
+    var px: float64 = x;
+    var py: float64 = y;
+    var pz: float64 = z;
+    var pvy: float64 = vy;
+    var i: int32 = 0;
+    while (i < steps) {
+        out.Push(px);
+        out.Push(py);
+        out.Push(pz);
+        pvy += gy * dt;
+        px += vx * dt;
+        py += pvy * dt;
+        pz += vz * dt;
+        i += 1;
+    }
+    return out;
+}
+
+// Initial speed to hit (tx,ty,tz) from (sx,sy,sz) with a fixed horizontal speed.
+pub fn AimSpeedToHit(sx: float64, sy: float64, sz: float64, tx: float64, ty: float64, tz: float64, horizSpeed: float64, gravity: float64) -> List<float64> {
+    let dx: float64 = tx - sx;
+    let dz: float64 = tz - sz;
+    let horiz: float64 = Math.Sqrt(dx * dx + dz * dz);
+    let out: List<float64> = List.New();
+    if (horiz < 0.0001) { return out; }
+    let t: float64 = horiz / horizSpeed;
+    let vy: float64 = (ty - sy) / t + 0.5 * Math.Abs(gravity) * t;
+    out.Push(dx / t);
+    out.Push(vy);
+    out.Push(dz / t);
+    return out;
+}

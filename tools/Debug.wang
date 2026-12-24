@@ -1,0 +1,38 @@
+import "../src/Lib.wang" as p;
+
+fn main() {
+    let w: p.World = p.NewWorld();
+    let g: int32 = w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    let s: int32 = w.AddSphere(0.0, 8.0, 0.0, 0.5, 1.0);
+    var i: int32 = 0;
+    while (i < 4) {
+        w.StepFixed();
+        Io.Println("step" + ToString(i) + " y=" + ToString(w.PosY(s)) + " vy=" + ToString(w.VelY(s)) + " contacts=" + ToString(w.ContactCount())
+            + " planeAabb=(" + ToString(w.Bodies.Get(g).MinX) + ".." + ToString(w.Bodies.Get(g).MaxX) + ","
+            + ToString(w.Bodies.Get(g).MinY) + ".." + ToString(w.Bodies.Get(g).MaxY) + ")"
+            + " sphereAabb=(" + ToString(w.Bodies.Get(s).MinX) + ".." + ToString(w.Bodies.Get(s).MaxX) + ","
+            + ToString(w.Bodies.Get(s).MinY) + ".." + ToString(w.Bodies.Get(s).MaxY) + ")"
+            + " shapes=" + ToString(w.Bodies.Get(g).Shape) + "/" + ToString(w.Bodies.Get(s).Shape)
+            + " static=" + ToString(w.Bodies.Get(g).Static));
+        var k: int32 = 0;
+        while (k < w.ContactCount()) {
+            let c: p.Contact = w.ContactAt(k);
+            Io.Println("  a=" + ToString(c.A) + " b=" + ToString(c.B) + " n=(" + ToString(c.NX) + "," + ToString(c.NY) + "," + ToString(c.NZ) + ") d=" + ToString(c.Depth));
+            k += 1;
+        }
+        i += 1;
+    }
+    while (i < 400) { w.StepFixed(); i += 1; }
+    Io.Println("rest y=" + ToString(w.PosY(s)) + " vy=" + ToString(w.VelY(s)) + " planeY=" + ToString(w.PosY(g)));
+    let h: p.Hit = w.Raycast(0.0, 5.0, 0.0, 0.0, -1.0, 0.0, 100.0);
+    Io.Println("ray found=" + ToString(h.Found) + " t=" + ToString(h.T) + " ny=" + ToString(h.NY));
+
+    let w2: p.World = p.NewWorld();
+    w2.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    let b: int32 = w2.AddBox(0.0, 5.0, 0.0, 1.0, 0.5, 1.0, 2.0);
+    var j: int32 = 0;
+    while (j < 400) { w2.StepFixed(); j += 1; }
+    Io.Println("box y=" + ToString(w2.PosY(b)) + " qw=" + ToString(w2.QuatW(b)) + " speed=" + ToString(w2.SpeedOf(b)));
+    let h3: p.Hit = w2.Raycast(-5.0, 5.0, 0.0, 1.0, 0.0, 0.0, 100.0);
+    Io.Println("box ray found=" + ToString(h3.Found) + " t=" + ToString(h3.T));
+}
