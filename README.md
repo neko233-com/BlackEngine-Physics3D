@@ -1,4 +1,4 @@
-# BlackEngine-Physics (3D)
+# BlackEngine-Physics3D
 
 Teaching-grade **3D rigid body physics** for [BlackEngine](https://github.com/neko233-com), written in
 [Wang](https://github.com/neko233-com/wang). Spheres, oriented boxes and infinite planes, real

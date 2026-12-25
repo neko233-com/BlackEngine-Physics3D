@@ -1,4 +1,4 @@
-# BlackEngine-Physics（3D）
+# BlackEngine-Physics3D
 
 面向游戏手感的**教学级 3D 刚体物理库**，给 [BlackEngine](https://github.com/neko233-com) 用，全
 [Wang](https://github.com/neko233-com/wang) 实现。球体 + 有向长方体 + 无限平面，真四元数旋转，

@@ -1,4 +1,4 @@
-// BlackEngine-Physics — teaching-grade 3D rigid bodies.
+// BlackEngine-Physics3D — teaching-grade 3D rigid bodies.
 //
 // Scope is deliberate: spheres, oriented boxes, infinite planes. Enough for
 // physics puzzles, a Zelda-ish sandbox (crates, balls, ramps, seesaws) and a
