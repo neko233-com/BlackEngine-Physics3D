@@ -595,11 +595,40 @@ pub class World {
         b.UpdateAabb();
         b.Wake();
     }
+    // Raw orientation, for snapshot restore. SetEuler would re-derive the
+    // quaternion through six trig calls and lose the exact bits.
+    fn SetQuat(id: int32, x: float64, y: float64, z: float64, w: float64) {
+        let b: Body = self.Bodies.Get(id);
+        b.QX = x;
+        b.QY = y;
+        b.QZ = z;
+        b.QW = w;
+        b.UpdateAabb();
+    }
+
+    // Raw sleep flag, for snapshot restore: Wake() would clear SleepTimer and
+    // a restored-at-rest body would then need SLEEP_TIME again to settle.
+    fn SetSleepState(id: int32, sleeping: bool, timer: float64) {
+        let b: Body = self.Bodies.Get(id);
+        b.Sleeping = sleeping;
+        b.SleepTimer = timer;
+        b.LastX = b.PX;
+        b.LastY = b.PY;
+        b.LastZ = b.PZ;
+    }
+
+    fn StepsOf() -> int32 { return self.Steps; }
+    fn SetSteps(n: int32) { self.Steps = n; self.Accumulator = 0.0; }
+    fn SleepTimerOf(id: int32) -> float64 { return self.Bodies.Get(id).SleepTimer; }
+
     fn SetRestitution(id: int32, e: float64) { self.Bodies.Get(id).Restitution = e; }
     fn RestitutionOf(id: int32) -> float64 { return self.Bodies.Get(id).Restitution; }
     fn SetFriction(id: int32, mu: float64) { self.Bodies.Get(id).Friction = mu; }
     fn ApplyImpulseTo(id: int32, ix: float64, iy: float64, iz: float64) {
         self.Bodies.Get(id).ApplyImpulse(ix, iy, iz);
+    }
+    fn ImpulseAt(id: int32, ix: float64, iy: float64, iz: float64, px: float64, py: float64, pz: float64) {
+        self.Bodies.Get(id).ApplyImpulseAt(ix, iy, iz, px, py, pz);
     }
 
     // Euler angles around Y then X then Z, for authoring.

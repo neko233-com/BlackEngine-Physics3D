@@ -1,0 +1,152 @@
+import "../src/Lib.wang" as p;
+import "../src/Net.wang" as n;
+
+fn Scene(w: p.World) {
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    w.AddBox(0.0, 0.25, 0.0, 0.5, 0.25, 0.5, 1.0);
+    w.AddBox(0.0, 0.75, 0.0, 0.5, 0.25, 0.5, 1.0);
+    w.AddSphere(1.5, 2.0, 0.0, 0.3, 1.0);
+}
+
+@Test
+fn SnapshotRoundTripKeepsHash() {
+    let w: p.World = p.NewWorld();
+    Scene(w);
+    var i: int32 = 0;
+    while (i < 120) {
+        w.StepFixed();
+        i += 1;
+    }
+    let h0: string = n.StateHash(w);
+    let snap: List<float64> = n.Snapshot(w);
+    Assert(snap.Len() == n.SNAPSHOT_HEADER + w.BodyCount() * n.STRIDE_BODY);
+    // disturb, then restore
+    w.ApplyImpulseTo(2, 40.0, 0.0, 0.0);
+    var j: int32 = 0;
+    while (j < 30) {
+        w.StepFixed();
+        j += 1;
+    }
+    Assert(n.StateHash(w) != h0);
+    Assert(n.Restore(w, snap));
+    Assert(n.StateHash(w) == h0);
+    Assert(w.StepsOf() == 120);
+}
+
+@Test
+fn TwoWorldsSameInputsStayInSync() {
+    let a: p.World = p.NewWorld();
+    let b: p.World = p.NewWorld();
+    Scene(a);
+    Scene(b);
+    let qa: n.CmdQueue = n.NewCmdQueue();
+    let qb: n.CmdQueue = n.NewCmdQueue();
+    var s: int32 = 0;
+    while (s < 300) {
+        if (s == 40) {
+            qa.PushImpulse(s, 2, 0.0, 0.0, 2.4);
+            qa.PushHit(s, 3, 1.2, 0.0, 0.0, 1.6, 2.4, 0.0);
+            qb.PushImpulse(s, 2, 0.0, 0.0, 2.4);
+            qb.PushHit(s, 3, 1.2, 0.0, 0.0, 1.6, 2.4, 0.0);
+        }
+        if (s == 130) {
+            qa.PushImpulse(s, 1, 0.4, 0.0, 0.0);
+            qb.PushImpulse(s, 1, 0.4, 0.0, 0.0);
+        }
+        qa.ApplyAt(a, s);
+        qb.ApplyAt(b, s);
+        a.StepFixed();
+        b.StepFixed();
+        s += 1;
+    }
+    Assert(n.StateHash(a) == n.StateHash(b));
+    Assert(a.StepsOf() == 300);
+}
+
+@Test
+fn DivergingInputShowsUpInHash() {
+    let a: p.World = p.NewWorld();
+    let b: p.World = p.NewWorld();
+    Scene(a);
+    Scene(b);
+    let qa: n.CmdQueue = n.NewCmdQueue();
+    let qb: n.CmdQueue = n.NewCmdQueue();
+    qa.PushImpulse(10, 2, 0.0, 0.0, 2.4);
+    qb.PushImpulse(10, 2, 0.0, 0.0, 2.5);
+    var s: int32 = 0;
+    while (s < 60) {
+        qa.ApplyAt(a, s);
+        qb.ApplyAt(b, s);
+        a.StepFixed();
+        b.StepFixed();
+        s += 1;
+    }
+    Assert(n.StateHash(a) != n.StateHash(b));
+}
+
+@Test
+fn RollbackResimReproducesForwardRun() {
+    let w: p.World = p.NewWorld();
+    Scene(w);
+    var i: int32 = 0;
+    while (i < 100) {
+        w.StepFixed();
+        i += 1;
+    }
+    let at100: List<float64> = n.Snapshot(w);
+    // the authoritative inputs for steps 100..160
+    let cmds: List<n.Cmd> = List.New();
+    var s: int32 = 100;
+    while (s < 160) {
+        if (s == 110) {
+            cmds.Push(new n.Cmd { Step: s, Kind: n.CMD_IMPULSE, Body: 2, IX: 0.9, IY: 0.0, IZ: 0.0, PX: 0.0, PY: 0.0, PZ: 0.0 });
+        }
+        if (s == 140) {
+            cmds.Push(new n.Cmd { Step: s, Kind: n.CMD_HIT, Body: 3, IX: 0.0, IY: 3.0, IZ: 0.0, PX: 1.5, PY: 2.0, PZ: 0.0 });
+        }
+        s += 1;
+    }
+    let q: n.CmdQueue = n.NewCmdQueue();
+    var k: int32 = 0;
+    while (k < cmds.Len()) {
+        let c: n.Cmd = cmds.Get(k);
+        if (c.Kind == n.CMD_IMPULSE) {
+            q.PushImpulse(c.Step, c.Body, c.IX, c.IY, c.IZ);
+        } else {
+            q.PushHit(c.Step, c.Body, c.IX, c.IY, c.IZ, c.PX, c.PY, c.PZ);
+        }
+        k += 1;
+    }
+    var fwd: int32 = 100;
+    while (fwd < 160) {
+        q.ApplyAt(w, fwd);
+        w.StepFixed();
+        fwd += 1;
+    }
+    let forwardHash: string = n.StateHash(w);
+    // now roll back to step 100 and replay the same commands
+    Assert(n.Resim(w, at100, cmds, 100, 160));
+    Assert(n.StateHash(w) == forwardHash);
+}
+
+@Test
+fn RestoreRefusesDifferentBodyCount() {
+    let a: p.World = p.NewWorld();
+    Scene(a);
+    let snap: List<float64> = n.Snapshot(a);
+    let b: p.World = p.NewWorld();
+    b.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    Assert(!n.Restore(b, snap));
+    Assert(b.BodyCount() == 1);
+}
+
+@Test
+fn CommandForPastStepIsSkippedNotReplayed() {
+    let w: p.World = p.NewWorld();
+    Scene(w);
+    let q: n.CmdQueue = n.NewCmdQueue();
+    q.PushImpulse(5, 2, 0.0, 0.0, 2.4);
+    Assert(q.ApplyAt(w, 9) == 0);
+    Assert(q.Count() == 1);
+    Assert(q.PendingFrom(5) == 1);
+}

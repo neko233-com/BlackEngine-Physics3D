@@ -128,4 +128,30 @@ wang check src/Lib.wang
 wang build-bin -o /tmp/bp bench/Bench.wang
 ```
 
+## Networking / determinism
+
+`src/Net.wang` ships the pieces a lockstep or rollback netcode needs, and nothing
+that guesses at your transport:
+
+- `Snapshot(w)` / `Restore(w, snap)` -- a flat `float64` list, 15 values per body
+  (`STRIDE_BODY`) behind a 3-value header (version, step, body count). `Restore`
+  rejects a body-count mismatch outright instead of half-applying.
+- `StateHash(w)` -- FNV-1a over the state quantised to a 1e-4 grid. A last-bit
+  difference is not a desync anyone can see, so the hash ignores it; a real
+  divergence shows up as a different hash on the exact step it happened.
+- `CmdQueue` / `Cmd` -- per-step player input (`PushImpulse`, `PushHit`).
+  `ApplyAt(w, step)` consumes everything up to `step`, skipping commands from an
+  already-simulated step so a late packet cannot replay them.
+- `Resim(w, snap, cmds, from, to)` -- rollback and replay from a snapshot.
+
+The contract the solver already keeps, which is what makes this work: fixed
+`dt`, body ids assigned in creation order and never recycled, no wall clock and
+no RNG anywhere in the step, and contacts solved in a stable order.
+
+Bounds to be honest about: reproducible on the same binary and platform, not
+proven identical across arm64 / x86_64 / wasm (the solver uses `Math.Sin/Cos` in
+quaternion integration, and libm last bits are not guaranteed). The hash exists
+precisely so you can detect a cross-platform split instead of silently playing
+two different games.
+
 MIT licensed.

@@ -112,4 +112,17 @@ wang check src/Lib.wang
 wang build-bin -o /tmp/bp bench/Bench.wang
 ```
 
+## 网络同步 / 确定性
+
+`src/Net.wang` 提供锁步（lockstep）与回滚（rollback）所需的一切，不替你决定传输层：
+
+- `Snapshot(w)` / `Restore(w, snap)`：扁平 `float64` 列表，每个刚体 15 个值（`STRIDE_BODY`），头部 3 个值（版本、步号、刚体数）。`Restore` 遇到刚体数不一致直接拒绝，不会写一半。
+- `StateHash(w)`：把状态量化到 1e-4 网格后做 FNV-1a。末位差不是玩家能看见的 desync，所以哈希忽略它；真正的分叉会在发生的那一步立刻表现为哈希不同。
+- `CmdQueue` / `Cmd`：按步记录玩家输入（`PushImpulse`、`PushHit`）。`ApplyAt(w, step)` 只消费到 `step`，已经模拟过的步会被跳过，迟到的包不会重放。
+- `Resim(w, snap, cmds, from, to)`：从快照回滚重演。
+
+求解器本身满足的契约，也是上面这些能成立的前提：固定 `dt`、刚体 id 按创建顺序分配且不复用、步进里没有 wall clock 也没有 RNG、接触点按稳定顺序求解。
+
+边界要说清：同二进制同平台可复现，未证明 arm64 / x86_64 / wasm 之间逐位一致（四元数积分用了 `Math.Sin/Cos`，libm 末位不保证）。哈希的用途正是让你能发现跨平台分叉，而不是悄悄跑两个不同的游戏。
+
 MIT 协议。
