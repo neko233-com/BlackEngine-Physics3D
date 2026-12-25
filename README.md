@@ -219,3 +219,28 @@ entries/tick). Keep AOI radii tight, or run AOI on a coarser tick than the
 physics step. Grid pairing at 64k bodies is 58 ms/step — beyond a 60 Hz budget,
 so for that density use fewer solver iterations or split the level into cells
 that only interact at the boundary.
+
+## Engine integration (`src/Adapter.wang`)
+
+The engine never reaches into `World` internals: `Adapter` hands it flat
+`List<float64>` buffers plus scalar counters. Beside the transform / velocity /
+impact packers it exposes the spatial layer, so a renderer and a gameplay system
+can both be driven from the same world:
+
+| entry | shape | use |
+| --- | --- | --- |
+| `ApplyBroadphase(w, kind, cell)` | - | pick SAP (`0`) or grid (`1`) from gameplay config; `cell <= 0` derives the cell from scene extents |
+| `PackAOI(ao, viewer, near, far)` | `id, lod` pairs (`STRIDE_AOI_VIEW = 2`) | one viewer's visible set with its LOD band, ready for the renderer |
+| `PackRange(...)` | ids (`STRIDE_RANGE = 1`), id-sorted | gameplay range answers: taunt radius, chain lightning, "first N in range" |
+| `AoiViewCount(buf)` / `RangeCount(buf)` | int | element counts for the two buffers above |
+
+`PackRange` is id-sorted on purpose: a networked skill that picks "the first N in
+range" then picks the same N on every peer.
+
+One broadphase detail worth knowing when you pick a small explicit cell: a giant
+(ground, wall) is not registered in any cell, and small bodies are bucketed by
+their centroid. A giant's scan is therefore widened by the largest small-body
+extent (`Pad` cells) - without that widening a box hovering half a cell above the
+floor pairs with nothing and drops straight through. Both suites keep it as a
+regression case (`ExplicitCellBoxDoesNotFallThrough*`), and the fixed result is
+bit-identical to SAP in that scene.

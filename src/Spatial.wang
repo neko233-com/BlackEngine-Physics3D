@@ -36,11 +36,19 @@ pub class Grid3D {
     CellOf: List<int32>;
 
     Big: List<int32>;
+    // Widening (in cells) applied to a giant body's scan. Small bodies register
+    // only in the cell of their centroid, so without this a box hovering half a
+    // cell above the floor is never paired with it and drops through.
+    Pad: int32;
 
     Counts: List<int32>;
     Starts: List<int32>;
     Fill: List<int32>;
     Slots: List<int32>;
+    // Cell indices that actually hold a body, ascending. A giant's scan walks
+    // this instead of its whole cell box: with a small explicit cell the box can
+    // be ~1e6 cells wide while only a few hundred are occupied.
+    Used: List<int32>;
 
     PairBuf: List<int32>;
     Mark: List<int32>;
@@ -56,6 +64,8 @@ pub class Grid3D {
         self.Z1.Clear();
         self.CellOf.Clear();
         self.Big.Clear();
+        self.Used.Clear();
+        self.Pad = 0;
         self.Stamp += 1;
     }
 
@@ -181,6 +191,27 @@ pub class Grid3D {
             acc += self.Counts.Get(c);
             c += 1;
         }
+        var maxSmall: float64 = 0.0;
+        var m: int32 = 0;
+        while (m < n) {
+            if (!self.IsBig(m)) {
+                let ex: float64 = self.X1.Get(m) - self.X0.Get(m);
+                let ey: float64 = self.Y1.Get(m) - self.Y0.Get(m);
+                let ez: float64 = self.Z1.Get(m) - self.Z0.Get(m);
+                if (ex > maxSmall) { maxSmall = ex; }
+                if (ey > maxSmall) { maxSmall = ey; }
+                if (ez > maxSmall) { maxSmall = ez; }
+            }
+            m += 1;
+        }
+        self.Pad = Math.Ceil(maxSmall / self.Cell) as int32;
+        if (self.Pad < 1) { self.Pad = 1; }
+        self.Used.Clear();
+        c = 0;
+        while (c < cells) {
+            if (self.Counts.Get(c) > 0) { self.Used.Push(c); }
+            c += 1;
+        }
         var k: int32 = 0;
         while (k < acc) {
             self.Slots.Push(0);
@@ -235,14 +266,18 @@ pub class Grid3D {
     // Flattened (slotA, slotB) pairs, each pair exactly once.
     pub fn Pairs() -> List<int32> {
         self.PairBuf.Clear();
-        var z: int32 = 0;
-        while (z < self.Layers) {
-            var y: int32 = 0;
-            while (y < self.Rows) {
-                var x: int32 = 0;
-                while (x < self.Cols) {
-                    let c: int32 = (z * self.Rows + y) * self.Cols + x;
-                    let s: int32 = self.Starts.Get(c);
+        // Walk occupied cells only. They are kept in ascending index order, i.e.
+        // the same z-major order a full grid sweep would visit them in, so the
+        // emitted pair order (and therefore the contact order) is unchanged.
+        let plane: int32 = self.Cols * self.Rows;
+        var u: int32 = 0;
+        while (u < self.Used.Len()) {
+            {
+                let c: int32 = self.Used.Get(u);
+                let x: int32 = c % self.Cols;
+                let y: int32 = (c % plane) / self.Cols;
+                let z: int32 = c / plane;
+                let s: int32 = self.Starts.Get(c);
                     let e: int32 = s + self.Counts.Get(c);
                     var i: int32 = s;
                     while (i < e) {
@@ -277,42 +312,44 @@ pub class Grid3D {
                         }
                         i += 1;
                     }
-                    x += 1;
-                }
-                y += 1;
             }
-            z += 1;
+            u += 1;
         }
         // big bodies against every cell they overlap, then big-vs-big
         var b: int32 = 0;
         while (b < self.Big.Len()) {
             let sa: int32 = self.Big.Get(b);
-            let cx0: int32 = self.CellX(self.X0.Get(sa));
-            let cx1: int32 = self.CellX(self.X1.Get(sa));
-            let cy0: int32 = self.CellY(self.Y0.Get(sa));
-            let cy1: int32 = self.CellY(self.Y1.Get(sa));
-            let cz0: int32 = self.CellZ(self.Z0.Get(sa));
-            let cz1: int32 = self.CellZ(self.Z1.Get(sa));
-            var zz: int32 = cz0;
-            while (zz <= cz1) {
-                var yy: int32 = cy0;
-                while (yy <= cy1) {
-                    var xx: int32 = cx0;
-                    while (xx <= cx1) {
-                        let ci: int32 = (zz * self.Rows + yy) * self.Cols + xx;
-                        let s: int32 = self.Starts.Get(ci);
-                        let e: int32 = s + self.Counts.Get(ci);
-                        var i: int32 = s;
-                        while (i < e) {
-                            let sb: int32 = self.Slots.Get(i);
-                            if (sb != sa) { self.TestPair(sa, sb); }
-                            i += 1;
-                        }
-                        xx += 1;
+            var cx0: int32 = self.CellX(self.X0.Get(sa)) - self.Pad;
+            var cx1: int32 = self.CellX(self.X1.Get(sa)) + self.Pad;
+            var cy0: int32 = self.CellY(self.Y0.Get(sa)) - self.Pad;
+            var cy1: int32 = self.CellY(self.Y1.Get(sa)) + self.Pad;
+            var cz0: int32 = self.CellZ(self.Z0.Get(sa)) - self.Pad;
+            var cz1: int32 = self.CellZ(self.Z1.Get(sa)) + self.Pad;
+            if (cx0 < 0) { cx0 = 0; }
+            if (cy0 < 0) { cy0 = 0; }
+            if (cz0 < 0) { cz0 = 0; }
+            if (cx1 >= self.Cols) { cx1 = self.Cols - 1; }
+            if (cy1 >= self.Rows) { cy1 = self.Rows - 1; }
+            if (cz1 >= self.Layers) { cz1 = self.Layers - 1; }
+            // occupied cells only, in the same ascending order the full scan used
+            let plane: int32 = self.Cols * self.Rows;
+            var u: int32 = 0;
+            while (u < self.Used.Len()) {
+                let ci: int32 = self.Used.Get(u);
+                let xx: int32 = ci % self.Cols;
+                let yy: int32 = (ci % plane) / self.Cols;
+                let zz: int32 = ci / plane;
+                if (xx >= cx0 && xx <= cx1 && yy >= cy0 && yy <= cy1 && zz >= cz0 && zz <= cz1) {
+                    let s: int32 = self.Starts.Get(ci);
+                    let e: int32 = s + self.Counts.Get(ci);
+                    var i: int32 = s;
+                    while (i < e) {
+                        let sb: int32 = self.Slots.Get(i);
+                        if (sb != sa) { self.TestPair(sa, sb); }
+                        i += 1;
                     }
-                    yy += 1;
                 }
-                zz += 1;
+                u += 1;
             }
             var b2: int32 = b + 1;
             while (b2 < self.Big.Len()) {
@@ -422,8 +459,8 @@ pub fn NewGrid3D(cell: float64) -> Grid3D {
         Cell: cell, MinX: 0.0, MinY: 0.0, MinZ: 0.0, Cols: 1, Rows: 1, Layers: 1,
         BigFactor: 8.0,
         Id: List.New(), X0: List.New(), Y0: List.New(), Z0: List.New(),
-        X1: List.New(), Y1: List.New(), Z1: List.New(), CellOf: List.New(), Big: List.New(),
-        Counts: List.New(), Starts: List.New(), Fill: List.New(), Slots: List.New(),
+        X1: List.New(), Y1: List.New(), Z1: List.New(), CellOf: List.New(), Big: List.New(), Pad: 0,
+        Counts: List.New(), Starts: List.New(), Fill: List.New(), Slots: List.New(), Used: List.New(),
         PairBuf: List.New(), Mark: List.New(), Stamp: 1
     };
 }

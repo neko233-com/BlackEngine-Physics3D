@@ -2,6 +2,7 @@
 // or ECS wants. Nothing here steps the simulation or allocates per body beyond
 // the one output list, so it is safe to call every frame.
 import "./Lib.wang" as p;
+import "./AOI.wang" as s;
 
 // px, py, pz, qx, qy, qz, qw, awake(1) or asleep(0)
 pub let STRIDE_TRANSFORM: int32 = 8;
@@ -77,4 +78,66 @@ pub fn TransformCount(w: p.World) -> int32 {
 pub fn ImpactCount(impacts: List<float64>) -> int32 {
     if (STRIDE_CONTACT <= 0) { return 0; }
     return impacts.Len() / STRIDE_CONTACT;
+}
+
+// ---- spatial / AOI connector -------------------------------------------
+//
+// The spatial index and the AOI service were not reachable from the engine side
+// at all: an engine integrating this library had no way to pick a broadphase or
+// to ask "what can this viewer see". These three helpers close that, in the same
+// flat-array shape as the transform packer.
+
+// id, lod. `lod` is what LodOf returns: near/far/culled of the renderer's
+// choosing, so the engine can keep one draw path per band.
+pub let STRIDE_AOI_VIEW: int32 = 2;
+
+// id only. Range answers (taunt radius, chain lightning, "nearest enemy") do not
+// need per-band LOD, and paying for it would double the list.
+pub let STRIDE_RANGE: int32 = 1;
+
+// Pick the broadphase from gameplay config. `cell` <= 0 means "derive it from
+// the scene extents", which is right for a level whose scale you do not know.
+// Switching is deterministic, so calling this once at match start keeps every
+// peer on the same contact order.
+pub fn ApplyBroadphase(w: p.World, kind: int32, cell: float64) {
+    w.SetBroadphase(kind);
+    w.SetBroadphaseCell(cell);
+}
+
+// Visible entities for one viewer, flattened as id, lod(id) pairs.
+pub fn PackAOI(ao: s.AOI3D, viewer: int32, near: float64, far: float64) -> List<float64> {
+    let out: List<float64> = List.New();
+    var i: int32 = 0;
+    let n: int32 = ao.VisibleCount(viewer);
+    while (i < n) {
+        let id: int32 = ao.VisibleAt(viewer, i);
+        out.Push(id as float64);
+        out.Push(ao.LodOf(viewer, id, near, far) as float64);
+        i += 1;
+    }
+    return out;
+}
+
+// Everything within a radius, sorted by id (AOI sorts before returning, so the
+// order is stable across peers -- a networked skill that picks "the first three
+// in range" then picks the same three everywhere).
+pub fn PackRange(ao: s.AOI3D, x: float64, y: float64, z: float64, radius: float64) -> List<float64> {
+    let ids: List<int32> = ao.QueryRadius(x, y, z, radius);
+    let out: List<float64> = List.New();
+    var i: int32 = 0;
+    while (i < ids.Len()) {
+        out.Push(ids.Get(i) as float64);
+        i += 1;
+    }
+    return out;
+}
+
+pub fn AoiViewCount(view: List<float64>) -> int32 {
+    if (STRIDE_AOI_VIEW <= 0) { return 0; }
+    return view.Len() / STRIDE_AOI_VIEW;
+}
+
+pub fn RangeCount(ids: List<float64>) -> int32 {
+    if (STRIDE_RANGE <= 0) { return 0; }
+    return ids.Len() / STRIDE_RANGE;
 }

@@ -1,5 +1,6 @@
 import "../src/Lib.wang" as p;
 import "../src/Adapter.wang" as a;
+import "../src/AOI.wang" as s;
 
 fn Ground(w: p.World) {
     w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
@@ -64,4 +65,57 @@ fn PackVelocitiesMatchesBodyCount() {
     w.AddBox(0.0, 3.0, 0.0, 0.5, 0.25, 0.5, 1.0);
     let v: List<float64> = a.PackVelocities(w);
     Assert(v.Len() == w.BodyCount() * a.STRIDE_VELOCITY);
+}
+
+@Test
+fn ApplyBroadphaseFromConfigStillProducesContacts() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    a.ApplyBroadphase(w, p.BROAD_GRID, 2.0);
+    let b: int32 = w.AddBox(0.0, 3.0, 0.0, 0.5, 0.25, 0.5, 1.0);
+    var i: int32 = 0;
+    while (i < 240) {
+        w.StepFixed();
+        i += 1;
+    }
+    Assert(w.PosY(b) > 0.2 && w.PosY(b) < 0.6);
+    Assert(w.ContactCount() > 0);
+}
+
+@Test
+fn PackAoiGivesIdLodPairs() {
+    let ao: s.AOI3D = s.NewAOI3D(4.0);
+    ao.AddEntity(10, 1.0, 0.0, 0.0, 0.4);
+    ao.AddEntity(11, 6.0, 0.0, 0.0, 0.4);
+    ao.AddEntity(12, 40.0, 0.0, 0.0, 0.4);
+    ao.BuildEntities();
+    let v: int32 = ao.AddViewer(0.0, 0.0, 0.0, 20.0);
+    ao.UpdateAll();
+    let view: List<float64> = a.PackAOI(ao, v, 4.0, 10.0);
+    Assert(a.AoiViewCount(view) == ao.VisibleCount(v));
+    Assert(a.AoiViewCount(view) == 2);
+    // id 10 is 1 m away (near band 2), id 11 is 6 m away (far band 1)
+    var i: int32 = 0;
+    while (i < a.AoiViewCount(view)) {
+        let id: int32 = view.Get(i * a.STRIDE_AOI_VIEW) as int32;
+        let lod: int32 = view.Get(i * a.STRIDE_AOI_VIEW + 1) as int32;
+        if (id == 10) { Assert(lod == 2); }
+        if (id == 11) { Assert(lod == 1); }
+        i += 1;
+    }
+}
+
+@Test
+fn PackRangeIsSortedAndInsideRadius() {
+    let ao: s.AOI3D = s.NewAOI3D(4.0);
+    ao.AddEntity(7, 2.0, 0.0, 0.0, 0.4);
+    ao.AddEntity(3, -2.0, 0.0, 0.0, 0.4);
+    ao.AddEntity(5, 0.0, 3.0, 0.0, 0.4);
+    ao.AddEntity(9, 30.0, 0.0, 0.0, 0.4);
+    ao.BuildEntities();
+    let ids: List<float64> = a.PackRange(ao, 0.0, 0.0, 0.0, 5.0);
+    Assert(a.RangeCount(ids) == 3);
+    Assert(ids.Get(0) == 3.0);
+    Assert(ids.Get(1) == 5.0);
+    Assert(ids.Get(2) == 7.0);
 }

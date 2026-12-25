@@ -59,6 +59,12 @@ fn main() {
 | `PackVelocities(w)` | 每个刚体 6 个 float：`vx,vy,vz,wx,wy,wz` |
 | `PackImpacts(w, minImpact)` | 只回传撞击强度超过阈值的接触：`A,B,nx,ny,nz,depth,impact` |
 
+空间层也在这个表里（渲染与玩法挂在同一个 world 上）：
+
+| `ApplyBroadphase(w, kind, cell)` | -：按玩法配置选 SAP（`0`）或网格（`1`）；`cell <= 0` 按场景范围自动推 |
+| `PackAOI(ao, viewer, near, far)` | 单观察者可见集合，`id, lod` 对（`STRIDE_AOI_VIEW = 2`），直接喂渲染 |
+| `PackRange(ao, x, y, z, r)` | 半径内 id（`STRIDE_RANGE = 1`），按 id 排序——联机取「前 N 个」每端一致 |
+
 下标即刚体 id 是硬约定：调用侧可以自己维护一份平行的 mesh 数组，不必建 map。
 
 ## 求解器设计
@@ -167,3 +173,7 @@ w.SetBroadphaseCell(1.5);        // 0 或负数 = 按场景自动
 | AOI 64k 实体 x 200 观察者，r 20 m | 首 tick 313 ms，稳定 387 ms，平均可见 28922 |
 
 最后一行是诚实的最坏情况：半径覆盖整个关卡意味着人人可见所有人，代价是 `观察者数 x 可见数`（每 tick 约 580 万条可见关系）。AOI 半径要保持紧，或者让 AOI 走比物理更粗的 tick。64k 刚体的网格配对是 58 ms/step，超出 60 Hz 预算，这种密度要减迭代次数，或按关卡分区、只让边界互算。
+
+### 网格宽相的一个细节（`Pad`）
+
+选显式小 cell 时：巨型体（地面、墙）不登记在任何格子里，小体按质心入格。所以巨型体的扫描范围要按「最大的小体 extent」外扩 `Pad` 格 —— 没有外扩，悬在地面上方半格的箱子配不到任何对，会直接穿下去。两套测试都留了回归用例（`ExplicitCellBoxDoesNotFallThrough*`），修复后该场景结果与 SAP 一致。
