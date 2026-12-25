@@ -9,8 +9,8 @@ fn main() {
         w.StepFixed();
         if (i % 50 == 0) {
             Io.Println("t" + ToString(i) + " y=" + ToString(w.PosY(b)) + " x=" + ToString(w.PosX(b))
-                + " z=" + ToString(w.PosZ(b)) + " w=(" + ToString(w.AngVelX(b)) + "," + ToString(w.AngVelY(b)) + "," + ToString(w.AngVelZ(b)) + ")"
-                + " qw=" + ToString(w.QuatW(b)) + " contacts=" + ToString(w.ContactCount()));
+            + " z=" + ToString(w.PosZ(b)) + " w=(" + ToString(w.AngVelX(b)) + "," + ToString(w.AngVelY(b)) + "," + ToString(w.AngVelZ(b)) + ")"
+            + " qw=" + ToString(w.QuatW(b)) + " contacts=" + ToString(w.ContactCount()));
         }
         i += 1;
     }

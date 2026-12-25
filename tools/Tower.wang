@@ -26,9 +26,9 @@ fn Trial(iters: int32, n: int32) {
     if (Math.Abs(w.PosY(n)) < expect - 0.35) { hold = false; }
     if (Math.Abs(w.PosX(n)) > 0.1) { hold = false; }
     Io.Println("n=" + ToString(n) + " iters=" + ToString(iters)
-        + " topY=" + ToString(w.PosY(n)) + " expect=" + ToString(expect)
-        + " |x|=" + ToString(Math.Abs(w.PosX(n)))
-        + " hold=" + ToString(hold) + " 900 steps " + ToString(ms) + "ms");
+    + " topY=" + ToString(w.PosY(n)) + " expect=" + ToString(expect)
+    + " |x|=" + ToString(Math.Abs(w.PosX(n)))
+    + " hold=" + ToString(hold) + " 900 steps " + ToString(ms) + "ms");
 }
 
 fn main() {

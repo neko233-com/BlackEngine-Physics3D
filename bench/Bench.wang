@@ -28,7 +28,7 @@ fn BenchStack(tag: string, levels: int32, cols: int32, steps: int32) {
     let tot: int64 = Time.NowMs() - t0;
     let ms: float64 = tot as float64 / (steps as float64);
     Io.Println(tag + ": bodies=" + ToString(w.BodyCount()) + " contacts=" + ToString(w.ContactCount())
-        + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
+    + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
 }
 
 fn BenchRain(tag: string, n: int32, steps: int32) {
@@ -60,7 +60,7 @@ fn BenchRain(tag: string, n: int32, steps: int32) {
     let tot: int64 = Time.NowMs() - t0;
     let ms: float64 = tot as float64 / (steps as float64);
     Io.Println(tag + ": bodies=" + ToString(w.BodyCount()) + " contacts=" + ToString(w.ContactCount())
-        + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
+    + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
 }
 
 fn BenchMix(tag: string, boxes: int32, spheres: int32, steps: int32) {
@@ -100,7 +100,7 @@ fn BenchMix(tag: string, boxes: int32, spheres: int32, steps: int32) {
     let tot: int64 = Time.NowMs() - t0;
     let ms: float64 = tot as float64 / (steps as float64);
     Io.Println(tag + ": bodies=" + ToString(w.BodyCount()) + " contacts=" + ToString(w.ContactCount())
-        + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
+    + " steps=" + ToString(steps) + " total=" + ToString(tot) + "ms per_step=" + ToString(ms) + "ms");
 }
 
 fn main() {

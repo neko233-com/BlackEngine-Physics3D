@@ -11,6 +11,11 @@
 // Solver: sequential impulses with Coulomb friction, split position correction,
 // displacement-based sleeping, sweep-and-prune broadphase on X. Deterministic.
 
+import "./Spatial.wang" as sg;
+
+pub let BROAD_SAP: int32 = 0;    // sweep and prune on X (default)
+pub let BROAD_GRID: int32 = 1;   // uniform grid: wins past ~2k bodies
+
 pub let SHAPE_SPHERE: int32 = 0;
 pub let SHAPE_BOX: int32 = 1;
 pub let SHAPE_PLANE: int32 = 2;
@@ -457,6 +462,9 @@ pub class World {
     WarmCache: Map<string, List<float64>>;
     Order: List<int32>;
     SortedX: List<float64>;
+    // broadphase choice: SAP by default, GRID for thousands of bodies
+    BroadKind: int32;
+    BroadGrid: sg.Grid3D;
 
     fn Reset() {
         self.Bodies.Clear();
@@ -747,7 +755,48 @@ pub class World {
         }
     }
 
+    // BROAD_SAP (default) or BROAD_GRID. Pick one per world and keep it fixed:
+    // the two visit contacts in different orders, so switching mid-simulation
+    // changes the last bits of the result (and would desync a lockstep session).
+    fn SetBroadphase(kind: int32) { self.BroadKind = kind; }
+
+    // Auto-sizing: 0 lets the grid pick a cell from the largest body.
+    fn SetBroadphaseCell(cell: float64) { self.BroadGrid = sg.NewGrid3D(cell); }
+
+    // Uniform-grid broadphase: rebuilt every step, each overlapping pair returned
+    // exactly once.
+    fn BroadphaseGrid() {
+        self.BroadGrid.Clear();
+        var i: int32 = 0;
+        while (i < self.Bodies.Len()) {
+            let b: Body = self.Bodies.Get(i);
+            if (b.Alive) {
+                self.BroadGrid.Add(i, b.MinX, b.MinY, b.MinZ, b.MaxX, b.MaxY, b.MaxZ);
+            }
+            i += 1;
+        }
+        self.BroadGrid.Build();
+        let pairs: List<int32> = self.BroadGrid.Pairs();
+        var k: int32 = 0;
+        while (k + 1 < pairs.Len()) {
+            let ia: int32 = self.BroadGrid.SlotIdAt(pairs.Get(k));
+            let ib: int32 = self.BroadGrid.SlotIdAt(pairs.Get(k + 1));
+            let ba: Body = self.Bodies.Get(ia);
+            let bb: Body = self.Bodies.Get(ib);
+            if (!ba.Static || !bb.Static) {
+                if (!(ba.Sleeping && bb.Sleeping)) {
+                    self.Narrow(ia, ib);
+                }
+            }
+            k += 2;
+        }
+    }
+
     fn Broadphase() {
+        if (self.BroadKind == BROAD_GRID) {
+            self.BroadphaseGrid();
+            return;
+        }
         self.Order.Clear();
         self.SortedX.Clear();
         var i: int32 = 0;
@@ -1117,8 +1166,8 @@ pub class World {
 
     fn ProjectExtent(b: Body, ax: float64, ay: float64, az: float64) -> float64 {
         return Math.Abs(b.RotX(1.0, 0.0, 0.0) * ax + b.RotY(1.0, 0.0, 0.0) * ay + b.RotZ(1.0, 0.0, 0.0) * az) * b.HX
-            + Math.Abs(b.RotX(0.0, 1.0, 0.0) * ax + b.RotY(0.0, 1.0, 0.0) * ay + b.RotZ(0.0, 1.0, 0.0) * az) * b.HY
-            + Math.Abs(b.RotX(0.0, 0.0, 1.0) * ax + b.RotY(0.0, 0.0, 1.0) * ay + b.RotZ(0.0, 0.0, 1.0) * az) * b.HZ;
+        + Math.Abs(b.RotX(0.0, 1.0, 0.0) * ax + b.RotY(0.0, 1.0, 0.0) * ay + b.RotZ(0.0, 1.0, 0.0) * az) * b.HY
+        + Math.Abs(b.RotX(0.0, 0.0, 1.0) * ax + b.RotY(0.0, 0.0, 1.0) * ay + b.RotZ(0.0, 0.0, 1.0) * az) * b.HZ;
     }
 
     // ---- solver ---------------------------------------------------------
@@ -1676,7 +1725,8 @@ pub fn NewWorld() -> World {
         GravityY: -9.81, Iterations: 8, FixedDt: 1.0 / 60.0,
         Accumulator: 0.0, MaxSubSteps: 6, SleepEnabled: true, Steps: 0,
         Warm: false, WarmCache: Map.New(), WarmHits: 0,
-        Order: List.New(), SortedX: List.New()
+        Order: List.New(), SortedX: List.New(),
+        BroadKind: BROAD_SAP, BroadGrid: sg.NewGrid3D(0.0)
     };
     return w;
 }

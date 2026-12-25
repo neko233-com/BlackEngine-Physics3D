@@ -1,0 +1,110 @@
+import "../src/Lib.wang" as p;
+import "../src/Spatial.wang" as sg;
+
+// Same rule as the 2D suite: the grid must return exactly the pairs a brute-force
+// AABB scan returns. Contact counts are not comparable between broadphases.
+fn Scene(kind: int32) -> p.World {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    if (kind == 1) {
+        var i: int32 = 0;
+        while (i < 40) {
+            let x: float64 = ((i % 8) as float64) * 0.5;
+            let z: float64 = ((i / 8) as float64) * 0.5;
+            w.AddBox(x, 0.4, z, 0.2, 0.2, 0.2, 1.0);
+            i += 1;
+        }
+    } else {
+        var i: int32 = 0;
+        while (i < 200) {
+            let x: float64 = ((i % 10) as float64) * 1.2 - 5.0;
+            let y: float64 = 1.0 + ((i / 10) as float64) * 1.3;
+            let z: float64 = ((i / 100) as float64) * 1.2;
+            if (i % 2 == 0) {
+                w.AddSphere(x, y, z, 0.5, 1.0);
+            } else {
+                w.AddBox(x, y, z, 0.5, 0.5, 0.5, 1.0);
+            }
+            i += 1;
+        }
+    }
+    return w;
+}
+
+@Test
+fn GridBroadphaseProduceContacts3D() {
+    let w: p.World = Scene(1);
+    w.SetBroadphase(p.BROAD_GRID);
+    var i: int32 = 0;
+    while (i < 120) {
+        w.StepFixed();
+        i += 1;
+    }
+    Assert(w.ContactCount() > 0);
+}
+
+@Test
+fn GridPairsMatchBruteForce3D() {
+    let w: p.World = Scene(0);
+    var i: int32 = 0;
+    while (i < 90) {
+        w.StepFixed();
+        i += 1;
+    }
+    let g: sg.Grid3D = sg.NewGrid3D(0.0);
+    i = 0;
+    while (i < w.BodyCount()) {
+        let b: p.Body = w.Bodies.Get(i);
+        if (b.Alive) { g.Add(i, b.MinX, b.MinY, b.MinZ, b.MaxX, b.MaxY, b.MaxZ); }
+        i += 1;
+    }
+    g.Build();
+    let pairs: List<int32> = g.Pairs();
+    var brute: int32 = 0;
+    var a: int32 = 0;
+    while (a < w.BodyCount()) {
+        let ba: p.Body = w.Bodies.Get(a);
+        var b2: int32 = a + 1;
+        while (b2 < w.BodyCount()) {
+            let bb: p.Body = w.Bodies.Get(b2);
+            if (ba.Alive && bb.Alive) {
+                if (ba.MaxX >= bb.MinX && bb.MaxX >= ba.MinX && ba.MaxY >= bb.MinY && bb.MaxY >= ba.MinY && ba.MaxZ >= bb.MinZ && bb.MaxZ >= ba.MinZ) {
+                    brute += 1;
+                }
+            }
+            b2 += 1;
+        }
+        a += 1;
+    }
+    Assert(pairs.Len() / 2 == brute);
+}
+
+@Test
+fn GridBroadphaseStackStaysStanding() {
+    let w: p.World = Scene(1);
+    w.SetBroadphase(p.BROAD_GRID);
+    var i: int32 = 0;
+    while (i < 240) {
+        w.StepFixed();
+        i += 1;
+    }
+    // nothing may fall through the floor
+    i = 0;
+    while (i < w.BodyCount()) {
+        Assert(w.PosY(i) > -2.0);
+        i += 1;
+    }
+}
+
+@Test
+fn ExplicitCellAndSphereScene() {
+    let w: p.World = Scene(0);
+    w.SetBroadphase(p.BROAD_GRID);
+    w.SetBroadphaseCell(1.5);
+    var i: int32 = 0;
+    while (i < 90) {
+        w.StepFixed();
+        i += 1;
+    }
+    Assert(w.ContactCount() > 0);
+}

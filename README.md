@@ -155,3 +155,49 @@ precisely so you can detect a cross-platform split instead of silently playing
 two different games.
 
 MIT licensed.
+
+## Spatial index, AOI and broadphase choice (0.4.0)
+
+`src/Spatial.wang` + `src/AOI.wang` cover the crowd case: a uniform 3D grid with
+13-half-space pairing, an octree for ranged queries, and an AOI service with
+incremental enter/leave diffing.
+
+- `Grid3D` — rebuilt per step, CSR layout. Each body registers in the single cell
+  of its **centroid**; `Build` grows the cell to at least the largest non-giant
+  extent and clamps the total to `GRID_MAX_CELLS` (1,048,576) with int64 math —
+  a 200k-wide plane otherwise overflows int32 into a negative cell count and the
+  build indexes straight off the end (that was a real crash, now guarded).
+  `Pairs()` walks the 13 half-space neighbours (dz 0..1, dy -1..1, dx per rule),
+  so no pair is produced twice and no dedupe is needed. Bodies larger than
+  `8 x cell` (floors, walls) go to `Big` and are paired explicitly.
+- `Octree3D` — 8 children, `QueryBox` / `QuerySphere` / `Nearest(x, y, z, k)`.
+  Redistribution runs only on the **first** overflow of an unsplit node; redoing
+  it on every later insert is O(n^2) (measured 271 ms for 8k inserts, now 3 ms).
+- `AOI3D` — same shape as 2D: `UpdateViewer` is O(visible) via stamp arrays,
+  `LodOf(v, id, near, far)` drives near/far/cull rendering, `QueryRadius` returns
+  sorted ids.
+
+Broadphase is opt-in in `src/Lib.wang`:
+
+```wang
+w.SetBroadphase(p.BROAD_GRID);   // default is BROAD_SAP
+w.SetBroadphaseCell(1.5);        // 0 or negative = auto from scene extents
+```
+
+Measured, AOT, Apple silicon, `bench/Spatial.wang`:
+
+| scene | result |
+| --- | --- |
+| 8k bodies, r 0.5, 1 m lattice (20^3) | 9261 cells, build 2 ms, pairs 7 ms, 93556 pair tests |
+| 64k bodies, same lattice (40^3) | 68921 cells, build 9 ms, pairs 58 ms, 789516 pair tests |
+| octree 8k inserts + 1000 box queries | insert 3 ms, queries 59 ms (271350 hits) |
+| AOI 8k entities x 200 viewers, r 6 m | index 1 ms, first tick 19 ms, steady 22 ms, avg visible 1249 |
+| AOI 64k entities x 200 viewers, r 6 m | index 7 ms, first tick 30 ms, steady 33 ms, avg visible 1617 |
+| AOI 64k entities x 200 viewers, r 20 m | first tick 313 ms, steady 387 ms, avg visible 28922 |
+
+The last row is the honest worst case: a radius covering the whole level means
+everyone sees everyone, so cost is `viewers x visible` (~5.8M visibility
+entries/tick). Keep AOI radii tight, or run AOI on a coarser tick than the
+physics step. Grid pairing at 64k bodies is 58 ms/step — beyond a 60 Hz budget,
+so for that density use fewer solver iterations or split the level into cells
+that only interact at the boundary.

@@ -8,12 +8,12 @@ fn main() {
     while (i < 4) {
         w.StepFixed();
         Io.Println("step" + ToString(i) + " y=" + ToString(w.PosY(s)) + " vy=" + ToString(w.VelY(s)) + " contacts=" + ToString(w.ContactCount())
-            + " planeAabb=(" + ToString(w.Bodies.Get(g).MinX) + ".." + ToString(w.Bodies.Get(g).MaxX) + ","
-            + ToString(w.Bodies.Get(g).MinY) + ".." + ToString(w.Bodies.Get(g).MaxY) + ")"
-            + " sphereAabb=(" + ToString(w.Bodies.Get(s).MinX) + ".." + ToString(w.Bodies.Get(s).MaxX) + ","
-            + ToString(w.Bodies.Get(s).MinY) + ".." + ToString(w.Bodies.Get(s).MaxY) + ")"
-            + " shapes=" + ToString(w.Bodies.Get(g).Shape) + "/" + ToString(w.Bodies.Get(s).Shape)
-            + " static=" + ToString(w.Bodies.Get(g).Static));
+        + " planeAabb=(" + ToString(w.Bodies.Get(g).MinX) + ".." + ToString(w.Bodies.Get(g).MaxX) + ","
+        + ToString(w.Bodies.Get(g).MinY) + ".." + ToString(w.Bodies.Get(g).MaxY) + ")"
+        + " sphereAabb=(" + ToString(w.Bodies.Get(s).MinX) + ".." + ToString(w.Bodies.Get(s).MaxX) + ","
+        + ToString(w.Bodies.Get(s).MinY) + ".." + ToString(w.Bodies.Get(s).MaxY) + ")"
+        + " shapes=" + ToString(w.Bodies.Get(g).Shape) + "/" + ToString(w.Bodies.Get(s).Shape)
+        + " static=" + ToString(w.Bodies.Get(g).Static));
         var k: int32 = 0;
         while (k < w.ContactCount()) {
             let c: p.Contact = w.ContactAt(k);

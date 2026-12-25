@@ -126,3 +126,31 @@ wang build-bin -o /tmp/bp bench/Bench.wang
 边界要说清：同二进制同平台可复现，未证明 arm64 / x86_64 / wasm 之间逐位一致（四元数积分用了 `Math.Sin/Cos`，libm 末位不保证）。哈希的用途正是让你能发现跨平台分叉，而不是悄悄跑两个不同的游戏。
 
 MIT 协议。
+
+## 空间索引 / AOI / broadphase 选择（0.4.0）
+
+`src/Spatial.wang` + `src/AOI.wang` 就是为万人同屏准备的：带 13 个半空间邻域的均匀 3D 网格、负责范围查询的八叉树、以及增量 enter/leave 的 AOI 服务。
+
+- `Grid3D`：每步重建，CSR 布局。每个刚体只登记在**质心那一格**；`Build` 会把格边长放大到不小于最大非巨型体 extent，并用 int64 运算把总格数夹到 `GRID_MAX_CELLS`（1,048,576）。不这么做的话，20 万宽的地面会把 `cols*rows*layers` 溢出成负数，保护判断被跳过，随后直接用这个负数索引——这是实际发生过的崩溃，现在已加固。`Pairs()` 扫 13 个半空间邻域（dz 0..1、dy -1..1、dx 按规则），一对不会被产出两次，无需去重。大于 `8 x cell` 的巨型体（地板、墙）进 `Big` 显式配对。
+- `Octree3D`：8 个子节点，`QueryBox` / `QuerySphere` / `Nearest(x, y, z, k)`。重分配只在**未分裂节点首次溢出**时执行；每次插入都重跑是 O(n²)（实测 8k 插入 271 ms，现在 3 ms）。
+- `AOI3D`：与 2D 同构。`UpdateViewer` 靠 stamp 数组做到 O(可见数)，`LodOf(v, id, near, far)` 驱动近/远/剔除渲染，`QueryRadius` 返回有序 id。
+
+broadphase 在 `src/Lib.wang` 里可选：
+
+```wang
+w.SetBroadphase(p.BROAD_GRID);   // 默认是 BROAD_SAP
+w.SetBroadphaseCell(1.5);        // 0 或负数 = 按场景自动
+```
+
+实测（AOT，Apple 芯片，`bench/Spatial.wang`）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 8k 刚体，r 0.5，1 m 晶格（20³） | 9261 格，build 2 ms，pairs 7 ms，93556 对 |
+| 64k 刚体，同晶格（40³） | 68921 格，build 9 ms，pairs 58 ms，789516 对 |
+| 八叉树 8k 插入 + 1000 次盒查询 | 插入 3 ms，查询 59 ms（271350 命中） |
+| AOI 8k 实体 x 200 观察者，r 6 m | 索引 1 ms，首 tick 19 ms，稳定 22 ms，平均可见 1249 |
+| AOI 64k 实体 x 200 观察者，r 6 m | 索引 7 ms，首 tick 30 ms，稳定 33 ms，平均可见 1617 |
+| AOI 64k 实体 x 200 观察者，r 20 m | 首 tick 313 ms，稳定 387 ms，平均可见 28922 |
+
+最后一行是诚实的最坏情况：半径覆盖整个关卡意味着人人可见所有人，代价是 `观察者数 x 可见数`（每 tick 约 580 万条可见关系）。AOI 半径要保持紧，或者让 AOI 走比物理更粗的 tick。64k 刚体的网格配对是 58 ms/step，超出 60 Hz 预算，这种密度要减迭代次数，或按关卡分区、只让边界互算。

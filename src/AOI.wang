@@ -1,0 +1,255 @@
+// AOI (area of interest) for 3D: which entities are near each viewer.
+//
+// Same contract as the 2D layer: one grid rebuilt per tick, per-viewer visible
+// set, enter/leave delta computed with two stamp arrays so the cost is
+// O(visible) rather than O(visible log visible). That matters when a viewer can
+// see a thousand mobs and you tick tens of viewers per frame.
+import "./Spatial.wang" as sg;
+
+pub class AOI3D {
+    Grid: sg.Grid3D;
+
+    EX: List<float64>;
+    EY: List<float64>;
+    EZ: List<float64>;
+    ER: List<float64>;
+    EId: List<int32>;
+
+    VX: List<float64>;
+    VY: List<float64>;
+    VZ: List<float64>;
+    VR: List<float64>;
+    Visible: List<List<int32>>;
+    Enter: List<List<int32>>;
+    Leave: List<List<int32>>;
+    Dirty: List<int32>;
+
+    Seen: List<int32>;
+    PrevMark: List<int32>;
+    Tick: int32;
+
+    // ===== entities ========================================================
+
+    pub fn ClearEntities() {
+        self.Grid.Clear();
+        self.EX.Clear();
+        self.EY.Clear();
+        self.EZ.Clear();
+        self.ER.Clear();
+        self.EId.Clear();
+    }
+
+    pub fn AddEntity(id: int32, x: float64, y: float64, z: float64, r: float64) {
+        self.EX.Push(x);
+        self.EY.Push(y);
+        self.EZ.Push(z);
+        self.ER.Push(r);
+        self.EId.Push(id);
+        self.Grid.Add(id, x - r, y - r, z - r, x + r, y + r, z + r);
+    }
+
+    pub fn BuildEntities() {
+        self.Grid.Build();
+    }
+
+    pub fn EntityCount() -> int32 { return self.EId.Len(); }
+
+    // ===== viewers =========================================================
+
+    pub fn AddViewer(x: float64, y: float64, z: float64, radius: float64) -> int32 {
+        let id: int32 = self.VX.Len();
+        self.VX.Push(x);
+        self.VY.Push(y);
+        self.VZ.Push(z);
+        self.VR.Push(radius);
+        self.Visible.Push(List.New());
+        self.Enter.Push(List.New());
+        self.Leave.Push(List.New());
+        self.Dirty.Push(1);
+        return id;
+    }
+
+    pub fn SetViewer(id: int32, x: float64, y: float64, z: float64) {
+        if (id < 0 || id >= self.VX.Len()) { return; }
+        if (Math.Abs(self.VX.Get(id) - x) > 0.001 || Math.Abs(self.VY.Get(id) - y) > 0.001 || Math.Abs(self.VZ.Get(id) - z) > 0.001) {
+            self.VX.Set(id, x);
+            self.VY.Set(id, y);
+            self.VZ.Set(id, z);
+            self.Dirty.Set(id, 1);
+        }
+    }
+
+    pub fn SetRadius(id: int32, radius: float64) {
+        if (id < 0 || id >= self.VR.Len()) { return; }
+        if (Math.Abs(self.VR.Get(id) - radius) > 0.001) {
+            self.VR.Set(id, radius);
+            self.Dirty.Set(id, 1);
+        }
+    }
+
+    pub fn ViewerCount() -> int32 { return self.VX.Len(); }
+    pub fn VisibleCount(viewer: int32) -> int32 { return self.Visible.Get(viewer).Len(); }
+    pub fn VisibleAt(viewer: int32, i: int32) -> int32 { return self.Visible.Get(viewer).Get(i); }
+    pub fn EnterCount(viewer: int32) -> int32 { return self.Enter.Get(viewer).Len(); }
+    pub fn EnterAt(viewer: int32, i: int32) -> int32 { return self.Enter.Get(viewer).Get(i); }
+    pub fn LeaveCount(viewer: int32) -> int32 { return self.Leave.Get(viewer).Len(); }
+    pub fn LeaveAt(viewer: int32, i: int32) -> int32 { return self.Leave.Get(viewer).Get(i); }
+
+    // ===== update ==========================================================
+
+    pub fn UpdateViewer(viewer: int32) -> int32 {
+        let prev: List<int32> = self.Visible.Get(viewer);
+        let enter: List<int32> = self.Enter.Get(viewer);
+        let leave: List<int32> = self.Leave.Get(viewer);
+        enter.Clear();
+        leave.Clear();
+        self.Tick += 1;
+        let stamp: int32 = self.Tick;
+        var i: int32 = 0;
+        while (i < prev.Len()) {
+            self.Grow(prev.Get(i));
+            self.PrevMark.Set(prev.Get(i), stamp);
+            i += 1;
+        }
+        let hits: List<int32> = self.Grid.QuerySphere(self.VX.Get(viewer), self.VY.Get(viewer), self.VZ.Get(viewer), self.VR.Get(viewer));
+        i = 0;
+        while (i < hits.Len()) {
+            let id: int32 = hits.Get(i);
+            self.Grow(id);
+            if (self.PrevMark.Get(id) != stamp) { enter.Push(id); }
+            self.Seen.Set(id, stamp);
+            i += 1;
+        }
+        i = 0;
+        while (i < prev.Len()) {
+            let id: int32 = prev.Get(i);
+            if (self.Seen.Get(id) != stamp) { leave.Push(id); }
+            i += 1;
+        }
+        let n: int32 = hits.Len();
+        self.Visible.Set(viewer, hits);
+        self.Dirty.Set(viewer, 0);
+        return n;
+    }
+
+    fn Grow(id: int32) {
+        let n: int32 = self.Seen.Len();
+        if (id >= n) {
+            var i: int32 = n;
+            while (i <= id) {
+                self.Seen.Push(0);
+                self.PrevMark.Push(0);
+                i += 1;
+            }
+        }
+    }
+
+    pub fn UpdateAll() -> int32 {
+        var total: int32 = 0;
+        var v: int32 = 0;
+        while (v < self.VX.Len()) {
+            if (self.Dirty.Get(v) > 0) {
+                self.UpdateViewer(v);
+                total += self.Enter.Get(v).Len();
+            }
+            v += 1;
+        }
+        return total;
+    }
+
+    // Entities inside `radius` of a point, sorted by id.
+    pub fn QueryRadius(x: float64, y: float64, z: float64, radius: float64) -> List<int32> {
+        return SortIds(self.Grid.QuerySphere(x, y, z, radius));
+    }
+
+    // Distance-banded LOD: 2 = near (full simulation), 1 = far (downgrade),
+    // 0 = culled.
+    pub fn LodOf(viewer: int32, entityId: int32, near: float64, far: float64) -> int32 {
+        var k: int32 = 0;
+        var found: bool = false;
+        var ex: float64 = 0.0;
+        var ey: float64 = 0.0;
+        var ez: float64 = 0.0;
+        while (k < self.EId.Len()) {
+            if (self.EId.Get(k) == entityId) {
+                ex = self.EX.Get(k);
+                ey = self.EY.Get(k);
+                ez = self.EZ.Get(k);
+                found = true;
+                break;
+            }
+            k += 1;
+        }
+        if (!found) { return 0; }
+        let dx: float64 = ex - self.VX.Get(viewer);
+        let dy: float64 = ey - self.VY.Get(viewer);
+        let dz: float64 = ez - self.VZ.Get(viewer);
+        let d2: float64 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= near * near) { return 2; }
+        if (d2 <= far * far) { return 1; }
+        return 0;
+    }
+}
+
+pub fn NewAOI3D(cell: float64) -> AOI3D {
+    return new AOI3D {
+        Grid: sg.NewGrid3D(cell),
+        EX: List.New(), EY: List.New(), EZ: List.New(), ER: List.New(), EId: List.New(),
+        VX: List.New(), VY: List.New(), VZ: List.New(), VR: List.New(),
+        Visible: List.New(), Enter: List.New(), Leave: List.New(), Dirty: List.New(),
+        Seen: List.New(), PrevMark: List.New(), Tick: 0
+    };
+}
+
+pub fn CopyIds(src: List<int32>) -> List<int32> {
+    let out: List<int32> = List.New();
+    var i: int32 = 0;
+    while (i < src.Len()) {
+        out.Push(src.Get(i));
+        i += 1;
+    }
+    return out;
+}
+
+// Heap sort: deterministic id order without the O(k^2) of an insertion sort.
+pub fn SortIds(src: List<int32>) -> List<int32> {
+    let out: List<int32> = CopyIds(src);
+    let n: int32 = out.Len();
+    if (n < 2) { return out; }
+    var start: int32 = n / 2 - 1;
+    while (start >= 0) {
+        var r: int32 = start;
+        while (true) {
+            let l: int32 = r * 2 + 1;
+            if (l >= n) { break; }
+            var big: int32 = l;
+            if (l + 1 < n && out.Get(l + 1) > out.Get(l)) { big = l + 1; }
+            if (out.Get(r) >= out.Get(big)) { break; }
+            let t: int32 = out.Get(r);
+            out.Set(r, out.Get(big));
+            out.Set(big, t);
+            r = big;
+        }
+        start -= 1;
+    }
+    var end: int32 = n - 1;
+    while (end > 0) {
+        let t2: int32 = out.Get(0);
+        out.Set(0, out.Get(end));
+        out.Set(end, t2);
+        var r2: int32 = 0;
+        while (true) {
+            let l2: int32 = r2 * 2 + 1;
+            if (l2 >= end) { break; }
+            var big2: int32 = l2;
+            if (l2 + 1 < end && out.Get(l2 + 1) > out.Get(l2)) { big2 = l2 + 1; }
+            if (out.Get(r2) >= out.Get(big2)) { break; }
+            let t3: int32 = out.Get(r2);
+            out.Set(r2, out.Get(big2));
+            out.Set(big2, t3);
+            r2 = big2;
+        }
+        end -= 1;
+    }
+    return out;
+}
