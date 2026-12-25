@@ -1,0 +1,40 @@
+import "../src/Lib.wang" as p;
+
+// Tower sweep: how many boxes a single stack holds, and how many iterations it
+// costs. Run this after touching the solver -- the numbers in README.md come
+// from here.
+fn Trial(iters: int32, n: int32) {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    var y: float64 = 0.25;
+    var k: int32 = 0;
+    while (k < n) {
+        w.AddBox(0.0, y, 0.0, 0.5, 0.25, 0.5, 1.0);
+        y += 0.5;
+        k += 1;
+    }
+    w.Iterations = iters;
+    let t0: int64 = Time.NowMs();
+    var i: int32 = 0;
+    while (i < 900) {
+        w.StepFixed();
+        i += 1;
+    }
+    let ms: int64 = Time.NowMs() - t0;
+    let expect: float64 = 0.25 + (n - 1) as float64 * 0.5;
+    var hold: bool = true;
+    if (Math.Abs(w.PosY(n)) < expect - 0.35) { hold = false; }
+    if (Math.Abs(w.PosX(n)) > 0.1) { hold = false; }
+    Io.Println("n=" + ToString(n) + " iters=" + ToString(iters)
+        + " topY=" + ToString(w.PosY(n)) + " expect=" + ToString(expect)
+        + " |x|=" + ToString(Math.Abs(w.PosX(n)))
+        + " hold=" + ToString(hold) + " 900 steps " + ToString(ms) + "ms");
+}
+
+fn main() {
+    Trial(8, 3);
+    Trial(30, 5);
+    Trial(30, 6);
+    Trial(40, 6);
+    Trial(60, 8);
+}
