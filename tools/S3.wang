@@ -1,0 +1,21 @@
+import "../src/Lib.wang" as p;
+fn main() {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    var y: float64 = 0.25;
+    var k: int32 = 0;
+    while (k < 5) { w.AddBox(0.0, y, 0.0, 0.5, 0.25, 0.5, 1.0); y += 0.5; k += 1; }
+    w.Iterations = 8;
+    var i: int32 = 0;
+    while (i < 40) {
+        w.StepFixed();
+        var b: int32 = 1;
+        var line: string = "s" + ToString(i) + " nc=" + ToString(w.ContactCount());
+        while (b < w.BodyCount()) {
+            line = line + " | b" + ToString(b) + " y=" + ToString(w.PosY(b)) + " x=" + ToString(w.PosX(b)) + " vx=" + ToString(w.VelX(b)) + " wx=" + ToString(w.AngVelX(b)) + " wz=" + ToString(w.AngVelZ(b));
+            b += 1;
+        }
+        Io.Println(line);
+        i += 1;
+    }
+}

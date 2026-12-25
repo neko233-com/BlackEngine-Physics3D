@@ -1,0 +1,19 @@
+import "../src/Lib.wang" as p;
+fn Trial(iters: int32, warm: bool, n: int32) {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    var y: float64 = 0.25;
+    var k: int32 = 0;
+    while (k < n) { w.AddBox(0.0, y, 0.0, 0.5, 0.25, 0.5, 1.0); y += 0.5; k += 1; }
+    w.Iterations = iters;
+    w.Warm = warm;
+    var i: int32 = 0;
+    while (i < 300) { w.StepFixed(); i += 1; }
+    Io.Println("n=" + ToString(n) + " iters=" + ToString(iters) + " warm=" + ToString(warm)
+        + " topY=" + ToString(w.PosY(n)) + " expect=" + ToString(0.25 + (n - 1) as float64 * 0.5)
+        + " |x|=" + ToString(Math.Abs(w.PosX(n))) + " qw=" + ToString(w.QuatW(n)));
+}
+fn main() {
+    Trial(50, false, 8);
+    Trial(60, false, 8);
+}

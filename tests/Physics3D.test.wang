@@ -269,3 +269,30 @@ fn Build(w: p.World) {
     let ball: int32 = w.AddSphere(-4.0, 2.0, 0.0, 0.4, 2.0);
     w.SetVelocity(ball, 9.0, 1.0, 0.5);
 }
+// A real block tower: six boxes. Gauss-Seidel on a chain converges linearly in
+// the stack height, so the iteration count has to go up with it -- 8 is enough
+// for a pile of three, a real tower needs ~5 per box. The default stays low
+// because most scenes are not towers.
+@Test
+fn BoxTowerOfSixStaysUp() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    w.Iterations = 30;
+    var y: float64 = 0.25;
+    var k: int32 = 0;
+    var top: int32 = 0;
+    while (k < 6) {
+        top = w.AddBox(0.0, y, 0.0, 0.5, 0.25, 0.5, 1.0);
+        y += 0.5;
+        k += 1;
+    }
+    var i: int32 = 0;
+    while (i < 900) {
+        w.StepFixed();
+        i += 1;
+    }
+    // six boxes of half height 0.25: top centre at 2.75, allowing for sag
+    Assert(w.PosY(top) > 2.4 && w.PosY(top) < 2.95);
+    Assert(Math.Abs(w.PosX(top)) < 0.1);
+    Assert(w.SpeedOf(top) < 0.2);
+}

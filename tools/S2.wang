@@ -1,0 +1,41 @@
+import "../src/Lib.wang" as p;
+
+fn main() {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    var y: float64 = 0.25;
+    var k: int32 = 0;
+    while (k < 5) {
+        w.AddBox(0.0, y, 0.0, 0.5, 0.25, 0.5, 1.0);
+        y += 0.5005;
+        k += 1;
+    }
+    w.Iterations = 8;
+    w.Warm = true;
+    var i: int32 = 0;
+    while (i < 8) {
+        w.StepFixed();
+        Io.Println("--- step" + ToString(i) + " contacts=" + ToString(w.ContactCount()));
+        var q: int32 = 0;
+        while (q < w.ContactCount()) {
+            let c: p.Contact = w.ContactAt(q);
+            Io.Println("  a=" + ToString(c.A) + " b=" + ToString(c.B) + " n=(" + ToString(c.NX) + "," + ToString(c.NY) + "," + ToString(c.NZ)
+                + ") d=" + ToString(c.Depth) + " kn=" + ToString(c.KN) + " jn=" + ToString(c.JN) + " jt=" + ToString(c.JT)
+                + " p=(" + ToString(c.PX) + "," + ToString(c.PY) + "," + ToString(c.PZ) + ")");
+            q += 1;
+        }
+        Io.Println("  hits=" + ToString(w.WarmHits) + " keys=" + ToString(w.WarmCacheSize()));
+        Io.Println("  after step" + ToString(i) + ": b1 y=" + ToString(w.PosY(1)) + " b2 y=" + ToString(w.PosY(2))
+            + " qw2=" + ToString(w.QuatW(2)) + " w2=(" + ToString(w.AngVelX(2)) + "," + ToString(w.AngVelY(2)) + "," + ToString(w.AngVelZ(2)) + ")"
+            + " x2=" + ToString(w.PosX(2)) + " v1=(" + ToString(w.VelX(1)) + "," + ToString(w.VelY(1)) + ")" + " v2=(" + ToString(w.VelX(2)) + "," + ToString(w.VelY(2)) + ")");
+        i += 1;
+    }
+    while (i < 300) { w.StepFixed(); i += 1; }
+    var b: int32 = 0;
+    while (b < w.BodyCount()) {
+        Io.Println("b" + ToString(b) + " y=" + ToString(w.PosY(b)) + " x=" + ToString(w.PosX(b))
+            + " z=" + ToString(w.PosZ(b)) + " qw=" + ToString(w.QuatW(b)) + " v=" + ToString(w.SpeedOf(b))
+            + " sleep=" + ToString(w.IsSleeping(b)) + " contacts=" + ToString(w.ContactCount()));
+        b += 1;
+    }
+}

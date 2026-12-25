@@ -44,6 +44,7 @@ fn main() {
 | Read state | `PosX/PosY/PosZ`, `VelX/VelY/VelZ`, `QuatX/QuatY/QuatZ/QuatW`, `AngVelX/Y/Z`, `RadiusOf`, `MassOf`, `TagOf`, `IsSleeping`, `IsStatic`, `SpeedOf`, `KineticEnergy`, `AwakeCount`, `BodyCount` |
 | Write state | `SetPosition`, `SetVelocity`, `SetAngularVelocity`, `SetEuler(x,y,z)`, `SetRestitution`, `SetFriction`, `SetTag`, `ApplyImpulseTo` |
 | Queries | `Raycast(ox,oy,oz,dx,dy,dz,maxDist) -> Hit`, `PointBodies(x,y,z)`, `ContactCount`, `ContactAt(i)` |
+| Engine connector (`src/Adapter.wang`) | `PackTransforms(world)`, `PackVelocities(world)`, `PackImpacts(world, minImpact)`, `STRIDE_TRANSFORM`, `STRIDE_VELOCITY`, `STRIDE_CONTACT` |
 | Gameplay | `Explode(x,y,z,radius,strength)`, `PredictArc(...)`, `AimSpeedToHit(...)` |
 | Tuning | `SLOP`, `CORRECTION`, `MAX_SPEED`, `MAX_ANGVEL`, `SLEEP_*`, `REST_THRESHOLD` |
 
@@ -63,13 +64,17 @@ correct position → update sleep`.
    four vertices. Picking "vertices of B inside A" instead loses half the points as soon as the boxes
    sit a fraction of a millimetre askew, and a two-point diagonal manifold lets the upper box rock
    while it keeps sinking — that was the root cause of the stack that sheared itself apart.
-4. **Velocity solve** — 8 iterations of accumulated (clamped) normal impulses; the total can never
-   pull a pair together. Restitution is frozen **before** the loop as a target velocity
+4. **Velocity solve** — `Iterations` passes of accumulated (clamped) normal impulses; the total can
+   never pull a pair together. Restitution is frozen **before** the loop as a target velocity
    (`Bias = -e·vn0`) and the loop drives `vn → Bias`. Re-deriving `(1+e)·vn` inside the loop has the
-   fixed point `vn = 0`, i.e. it silently turns every bouncing body inelastic.
-5. **Friction** — a single extra pass after the normal solve, along the *live* tangential velocity,
-   clamped to `μ·JN`. Folding friction into the 8-iteration loop multiplies the friction impulse by
-   8 and blows stacks apart; pinning the tangent to a fixed axis leaves sideways slide unbraked.
+   fixed point `vn = 0`, i.e. it silently turns every bouncing body inelastic. Penetration deeper
+   than `SLOP` adds a Baumgarte term (`BAUMGARTE·(depth−SLOP)/dt`, capped at `MAX_BIAS`); without it
+   a heavy stack keeps sagging between positional corrections.
+5. **Friction** — two deterministic tangents derived from the normal (not from the live velocity),
+   each with its own accumulated impulse inside the same loop, clamped together to a circle of radius
+   `μ·JN`. One tangent leaves the direction orthogonal to it completely unbraked, and a
+   non-accumulated pass has to be run outside the loop (where it gets magnified by the iteration
+   count) — both failures look like "the stack shears sideways".
 6. **Position** — split correction after the move: `max(depth − SLOP, 0)·CORRECTION / invMass`.
 7. **Sleep** — displacement based (`moved < SLEEP_MOVE` or slow, plus small spin, for
    `SLEEP_TIME`). Velocity thresholds alone never trigger: solver jitter keeps instantaneous speed
@@ -82,19 +87,27 @@ the rotation matrix (unit quaternion), so box corners are exact under arbitrary 
 
 | Scene | Bodies | Contacts | ms/step |
 | --- | --- | --- | --- |
-| 3 columns × 3 boxes | 10 | 3 | 0.06 |
-| 6 columns × 3 boxes | 19 | 30 | 0.18 |
-| 216 spheres settled on the ground | 217 | 196 | 0.31 |
-| 512 spheres settled | 513 | 196 | 1.08 |
-| 96 boxes + 96 spheres | 193 | 574 | 1.25 |
+| 3 columns × 3 boxes | 10 | 7 | 0.09 |
+| 6 columns × 3 boxes | 19 | 17 | 0.13 |
+| 216 spheres settled on the ground | 217 | 196 | 0.41 |
+| 512 spheres settled | 513 | 196 | 1.24 |
+| 96 boxes + 96 spheres | 193 | 494 | 1.94 |
+
+Iterations are the price of height: a 6-box tower is stable at `Iterations = 30` (0.5 ms/step for the
+tower alone), while the default 8 is enough for piles three high. Budget ~5 iterations per box of
+stack, and keep the default for everything that is not a Jenga tower.
 
 Reproduce: `wang build-bin -o /tmp/bp bench/Bench.wang && /tmp/bp/blackengine-physics3d`.
 
 ## Known limits (0.1.0)
 
-- Stacks are stable **3 boxes high**; a 5-high pile still slides apart because there is no contact
-  warm starting (per-step impulse caching keyed by contact feature). Fine for gameplay scenes, not
-  for a Jenga tower.
+- Stacks: stable **6 boxes high** at `Iterations = 30`; 8-high still topples, because Gauss–Seidel
+  converges linearly in the stack height and a fixed iteration budget stops being enough. There is a
+  contact impulse cache (`Warm`, `WarmCache`, keyed by pair + contact point quantised in A's local
+  frame, with a 3 mm point check) but it is **off by default and off in spirit**: measured over
+  5–8 box towers it was neutral-to-worse at 8 iterations and worse at 30, since a cached impulse
+  that lands on the wrong corner of a manifold is pure torque. Treat it as scaffolding for a proper
+  block solver, not as a feature.
 - Shapes: sphere, box, infinite plane. No capsule, mesh, or triangle soup.
 - Static-vs-static pairs are skipped; there is no CCD, so keep speeds under `MAX_SPEED` (120 m/s).
 - Sleeping bodies are woken by contact, not by raycasts.

@@ -10,7 +10,7 @@ fn main() {
         y += 0.5;
         k += 1;
     }
-    w.Iterations = 16;
+    w.Iterations = 8;
     var i: int32 = 0;
     while (i < 8) {
         w.StepFixed();

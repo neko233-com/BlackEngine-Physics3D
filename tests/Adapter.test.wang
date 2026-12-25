@@ -1,0 +1,67 @@
+import "../src/Lib.wang" as p;
+import "../src/Adapter.wang" as a;
+
+fn Ground(w: p.World) {
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+}
+
+@Test
+fn PackTransformsCoversEveryBody() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    w.AddSphere(0.0, 2.0, 0.0, 0.3, 1.0);
+    w.AddBox(1.0, 3.0, 0.0, 0.5, 0.25, 0.5, 1.0);
+    var i: int32 = 0;
+    while (i < 120) {
+        w.StepFixed();
+        i += 1;
+    }
+    let t: List<float64> = a.PackTransforms(w);
+    Assert(t.Len() == w.BodyCount() * a.STRIDE_TRANSFORM);
+    Assert(a.TransformCount(w) == t.Len());
+    // the sphere is body 1: stride 8, so its y sits at index 8 + 1
+    Assert(t.Get(9) > 0.2 && t.Get(9) < 0.45);
+}
+
+@Test
+fn PackTransformsCarriesAwakeFlag() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    w.AddSphere(0.0, 5.0, 0.0, 0.3, 1.0);
+    let first: List<float64> = a.PackTransforms(w);
+    Assert(first.Get(7) == 1.0 || first.Get(15) == 1.0);
+}
+
+@Test
+fn PackImpactsReportsLandingNotResting() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    w.AddSphere(0.0, 4.0, 0.0, 0.3, 1.0);
+    // A 3.7 m drop lands around step 80; poll instead of betting on one step.
+    var seen: int32 = 0;
+    var i: int32 = 0;
+    while (i < 150) {
+        w.StepFixed();
+        let hit: List<float64> = a.PackImpacts(w, 0.5);
+        let n: int32 = a.ImpactCount(hit);
+        if (n > seen) { seen = n; }
+        i += 1;
+    }
+    Assert(seen >= 1);
+    var j: int32 = 0;
+    while (j < 600) {
+        w.StepFixed();
+        j += 1;
+    }
+    let quiet: List<float64> = a.PackImpacts(w, 0.5);
+    Assert(a.ImpactCount(quiet) == 0);
+}
+
+@Test
+fn PackVelocitiesMatchesBodyCount() {
+    let w: p.World = p.NewWorld();
+    Ground(w);
+    w.AddBox(0.0, 3.0, 0.0, 0.5, 0.25, 0.5, 1.0);
+    let v: List<float64> = a.PackVelocities(w);
+    Assert(v.Len() == w.BodyCount() * a.STRIDE_VELOCITY);
+}

@@ -1,0 +1,80 @@
+// Engine connector: turns a solved World into the flat float arrays a renderer
+// or ECS wants. Nothing here steps the simulation or allocates per body beyond
+// the one output list, so it is safe to call every frame.
+import "./Lib.wang" as p;
+
+// px, py, pz, qx, qy, qz, qw, awake(1) or asleep(0)
+pub let STRIDE_TRANSFORM: int32 = 8;
+// vx, vy, vz, wx, wy, wz
+pub let STRIDE_VELOCITY: int32 = 6;
+// bodyA, bodyB, nx, ny, nz, depth, impact
+pub let STRIDE_CONTACT: int32 = 7;
+
+// One transform per body, index == body id. That equality is the contract: the
+// caller can keep its own parallel array of meshes and never build a map.
+pub fn PackTransforms(w: p.World) -> List<float64> {
+    let out: List<float64> = List.New();
+    var i: int32 = 0;
+    while (i < w.BodyCount()) {
+        out.Push(w.PosX(i));
+        out.Push(w.PosY(i));
+        out.Push(w.PosZ(i));
+        out.Push(w.QuatX(i));
+        out.Push(w.QuatY(i));
+        out.Push(w.QuatZ(i));
+        out.Push(w.QuatW(i));
+        if (w.IsSleeping(i)) {
+            out.Push(0.0);
+        } else {
+            out.Push(1.0);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+pub fn PackVelocities(w: p.World) -> List<float64> {
+    let out: List<float64> = List.New();
+    var i: int32 = 0;
+    while (i < w.BodyCount()) {
+        out.Push(w.VelX(i));
+        out.Push(w.VelY(i));
+        out.Push(w.VelZ(i));
+        out.Push(w.AngVelX(i));
+        out.Push(w.AngVelY(i));
+        out.Push(w.AngVelZ(i));
+        i += 1;
+    }
+    return out;
+}
+
+// Contacts whose impact speed clears the threshold, for hit sounds and sparks.
+// A resting contact reports Impact ~ 0, so a threshold of 0.5 m/s already
+// filters out the entire floor of a settled scene.
+pub fn PackImpacts(w: p.World, minImpact: float64) -> List<float64> {
+    let out: List<float64> = List.New();
+    var i: int32 = 0;
+    while (i < w.ContactCount()) {
+        let c: p.Contact = w.ContactAt(i);
+        if (c.Impact >= minImpact) {
+            out.Push(c.A as float64);
+            out.Push(c.B as float64);
+            out.Push(c.NX);
+            out.Push(c.NY);
+            out.Push(c.NZ);
+            out.Push(c.Depth);
+            out.Push(c.Impact);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+pub fn TransformCount(w: p.World) -> int32 {
+    return w.BodyCount() * STRIDE_TRANSFORM;
+}
+
+pub fn ImpactCount(impacts: List<float64>) -> int32 {
+    if (STRIDE_CONTACT <= 0) { return 0; }
+    return impacts.Len() / STRIDE_CONTACT;
+}

@@ -18,6 +18,8 @@ pub let SHAPE_PLANE: int32 = 2;
 pub let SLOP: float64 = 0.005;
 pub let CORRECTION: float64 = 0.35;
 pub let REST_THRESHOLD: float64 = 0.8;
+pub let BAUMGARTE: float64 = 0.1;
+pub let MAX_BIAS: float64 = 0.5;
 pub let SLEEP_TIME: float64 = 0.6;
 pub let SLEEP_MOVE: float64 = 0.08;
 pub let SLEEP_LINEAR: float64 = 0.35;
@@ -407,7 +409,17 @@ pub class Contact {
     KN: float64;
     KT: float64;
     JN: float64;   // accumulated normal impulse this step
-    JT: float64;   // accumulated tangent impulse this step
+    JT: float64;   // accumulated tangent impulse (tangent 1 only, reporting)
+    TX1: float64;
+    TY1: float64;
+    TZ1: float64;
+    TX2: float64;
+    TY2: float64;
+    TZ2: float64;
+    KT1: float64;
+    KT2: float64;
+    JT1: float64;  // accumulated impulse on tangent 1
+    JT2: float64;  // accumulated impulse on tangent 2
     // Restitution target, frozen before the solver runs. Re-deriving
     // (1+e)*vn inside the loop makes the fixed point vn=0, i.e. every
     // bouncing body silently turns inelastic.
@@ -436,6 +448,13 @@ pub class World {
     MaxSubSteps: int32;
     SleepEnabled: bool;
     Steps: int32;
+    // Warm starting: the normal impulse a contact needed last frame is the
+    // best first guess this frame. Without it a 3-box pile converges in 8
+    // iterations but a 5-box pile does not -- the solver spends its whole
+    // budget rediscovering the load path from zero every frame.
+    Warm: bool;
+    WarmHits: int32;
+    WarmCache: Map<string, List<float64>>;
     Order: List<int32>;
     SortedX: List<float64>;
 
@@ -610,7 +629,9 @@ pub class World {
             A: c.A, B: c.B, NX: c.NX, NY: c.NY, NZ: c.NZ, Depth: c.Depth,
             PX: c.PX, PY: c.PY, PZ: c.PZ, Impact: c.Impact,
             RAX: c.RAX, RAY: c.RAY, RAZ: c.RAZ, RBX: c.RBX, RBY: c.RBY, RBZ: c.RBZ,
-            KN: c.KN, KT: c.KT, JN: c.JN, JT: c.JT, Bias: c.Bias
+            KN: c.KN, KT: c.KT, JN: c.JN, JT: c.JT, Bias: c.Bias,
+            TX1: c.TX1, TY1: c.TY1, TZ1: c.TZ1, TX2: c.TX2, TY2: c.TY2, TZ2: c.TZ2,
+            KT1: c.KT1, KT2: c.KT2, JT1: c.JT1, JT2: c.JT2
         };
         return out;
     }
@@ -753,7 +774,9 @@ pub class World {
         let c: Contact = new Contact {
             A: a, B: b, NX: nx, NY: ny, NZ: nz, Depth: depth, PX: px, PY: py, PZ: pz, Impact: 0.0,
             RAX: 0.0, RAY: 0.0, RAZ: 0.0, RBX: 0.0, RBY: 0.0, RBZ: 0.0, KN: 0.0, KT: 0.0,
-            JN: 0.0, JT: 0.0, Bias: 0.0
+            JN: 0.0, JT: 0.0, Bias: 0.0,
+            TX1: 0.0, TY1: 0.0, TZ1: 0.0, TX2: 0.0, TY2: 0.0, TZ2: 0.0,
+            KT1: 0.0, KT2: 0.0, JT1: 0.0, JT2: 0.0
         };
         self.Contacts.Push(c);
         let ba: Body = self.Bodies.Get(a);
@@ -1085,6 +1108,7 @@ pub class World {
 
     fn SolveContacts() {
         if (self.Contacts.Len() == 0) { return; }
+        let slotMap: Map<string, int32> = Map.New();
         var i: int32 = 0;
         while (i < self.Contacts.Len()) {
             let c: Contact = self.Contacts.Get(i);
@@ -1112,6 +1136,14 @@ pub class World {
                 let e0: float64 = Math.Max(ba.Restitution, bb.Restitution);
                 bias = -e0 * vn0;
             }
+            // Baumgarte: turn penetration into a little separating velocity so a
+            // deep, heavy stack stops sagging. Purely positional correction (see
+            // CorrectPositions) cannot keep up once the stack is 5-6 boxes tall.
+            if (c.Depth > SLOP) {
+                var bs: float64 = BAUMGARTE * (c.Depth - SLOP) / self.FixedDt;
+                if (bs > MAX_BIAS) { bs = MAX_BIAS; }
+                bias = bias + bs;
+            }
             c.Bias = bias;
             let cx: float64 = ray * c.NZ - raz * c.NY;
             let cy: float64 = raz * c.NX - rax * c.NZ;
@@ -1121,6 +1153,84 @@ pub class World {
             let dz: float64 = rbx * c.NY - rby * c.NX;
             c.KN = ba.InvMass + bb.InvMass + ba.InvI * (cx * cx + cy * cy + cz * cz) + bb.InvI * (dx * dx + dy * dy + dz * dz);
             if (c.KN < 0.000001) { c.KN = 0.000001; }
+            // Two deterministic tangents from the normal. Recomputing them per
+            // frame (instead of following the live velocity) keeps the warm
+            // start valid; a circular cone clamp on their accumulated impulses
+            // is what lets a tall pile carry shear at every corner.
+            var ux: float64 = 0.0;
+            var uy: float64 = 1.0;
+            var uz: float64 = 0.0;
+            if (Math.Abs(c.NY) > 0.9) {
+                ux = 1.0;
+                uy = 0.0;
+            }
+            var t1x: float64 = c.NY * uz - c.NZ * uy;
+            var t1y: float64 = c.NZ * ux - c.NX * uz;
+            var t1z: float64 = c.NX * uy - c.NY * ux;
+            let l1: float64 = Math.Sqrt(t1x * t1x + t1y * t1y + t1z * t1z);
+            if (l1 > 0.000001) {
+                t1x = t1x / l1;
+                t1y = t1y / l1;
+                t1z = t1z / l1;
+            }
+            let t2x: float64 = c.NY * t1z - c.NZ * t1y;
+            let t2y: float64 = c.NZ * t1x - c.NX * t1z;
+            let t2z: float64 = c.NX * t1y - c.NY * t1x;
+            c.TX1 = t1x;
+            c.TY1 = t1y;
+            c.TZ1 = t1z;
+            c.TX2 = t2x;
+            c.TY2 = t2y;
+            c.TZ2 = t2z;
+            let e1x: float64 = ray * t1z - raz * t1y;
+            let e1y: float64 = raz * t1x - rax * t1z;
+            let e1z: float64 = rax * t1y - ray * t1x;
+            let f1x: float64 = rby * t1z - rbz * t1y;
+            let f1y: float64 = rbz * t1x - rbx * t1z;
+            let f1z: float64 = rbx * t1y - rby * t1x;
+            c.KT1 = ba.InvMass + bb.InvMass + ba.InvI * (e1x * e1x + e1y * e1y + e1z * e1z) + bb.InvI * (f1x * f1x + f1y * f1y + f1z * f1z);
+            if (c.KT1 < 0.000001) { c.KT1 = 0.000001; }
+            let e2x: float64 = ray * t2z - raz * t2y;
+            let e2y: float64 = raz * t2x - rax * t2z;
+            let e2z: float64 = rax * t2y - ray * t2x;
+            let f2x: float64 = rby * t2z - rbz * t2y;
+            let f2y: float64 = rbz * t2x - rbx * t2z;
+            let f2z: float64 = rbx * t2y - rby * t2x;
+            c.KT2 = ba.InvMass + bb.InvMass + ba.InvI * (e2x * e2x + e2y * e2y + e2z * e2z) + bb.InvI * (f2x * f2x + f2y * f2y + f2z * f2z);
+            if (c.KT2 < 0.000001) { c.KT2 = 0.000001; }
+            // Warm start, after the tangents exist: the cached impulses are
+            // applied along this frame's normal and tangents, so the basis has
+            // to be built first. A frame one behind is what this buys us.
+            let key: string = self.PointKey(c.A, c.B, c.PX, c.PY, c.PZ);
+            c.JN = 0.0;
+            c.JT1 = 0.0;
+            c.JT2 = 0.0;
+            if (self.Warm && self.WarmCache.Has(key)) {
+                let w: List<float64> = self.WarmCache.Get(key);
+                var wjn: float64 = w.Get(0);
+                let wj1: float64 = w.Get(1);
+                let wj2: float64 = w.Get(2);
+                let ddx: float64 = w.Get(3) - ba.WorldToLocalX(c.PX, c.PY, c.PZ);
+                let ddy: float64 = w.Get(4) - ba.WorldToLocalY(c.PX, c.PY, c.PZ);
+                let ddz: float64 = w.Get(5) - ba.WorldToLocalZ(c.PX, c.PY, c.PZ);
+                // 2 mm grid collisions are possible when a face slides; an
+                // impulse on the wrong corner is pure torque, so drop the
+                // cache entry unless the point really is the same one.
+                if (ddx * ddx + ddy * ddy + ddz * ddz > 0.000009) { wjn = 0.0; }
+                if (wjn > 0.0) {
+                    // Normal component only. The tangential basis is rebuilt
+                    // every frame from the normal, so a cached shear impulse
+                    // lands along a rotated (sometimes flipped) direction and
+                    // pumps energy in; the normal does not have that problem.
+                    let ix: float64 = c.NX * wjn;
+                    let iy: float64 = c.NY * wjn;
+                    let iz: float64 = c.NZ * wjn;
+                    ba.ContactImpulse(ix, iy, iz, rax, ray, raz, -1.0);
+                    bb.ContactImpulse(ix, iy, iz, rbx, rby, rbz, 1.0);
+                    c.JN = wjn;
+                    self.WarmHits += 1;
+                }
+            }
             i += 1;
         }
         var it: int32 = 0;
@@ -1132,11 +1242,48 @@ pub class World {
             }
             it += 1;
         }
-        var fi: int32 = 0;
-        while (fi < self.Contacts.Len()) {
-            self.SolveFriction(fi);
-            fi += 1;
+        if (self.Warm) { self.StoreWarm(); }
+    }
+
+    // Warm-start cache key: the unordered pair plus the contact point expressed
+    // in A's local frame on a 2 mm grid. Keying on the manifold slot instead is
+    // what breaks a pile: the broadphase can hand the same pair over as (1,2)
+    // one frame and (2,1) the next, and the manifold order flips with it, so a
+    // cached impulse lands on the wrong corner and injects torque.
+    fn PointKey(a: int32, b: int32, px: float64, py: float64, pz: float64) -> string {
+        let ba: Body = self.Bodies.Get(a);
+        let qx: int32 = Math.Round(ba.WorldToLocalX(px, py, pz) * 500.0) as int32;
+        let qy: int32 = Math.Round(ba.WorldToLocalY(px, py, pz) * 500.0) as int32;
+        let qz: int32 = Math.Round(ba.WorldToLocalZ(px, py, pz) * 500.0) as int32;
+        var lo: int32 = a;
+        var hi: int32 = b;
+        if (a > b) {
+            lo = b;
+            hi = a;
         }
+        return ToString(lo) + ":" + ToString(hi) + ":" + ToString(qx) + ":" + ToString(qy) + ":" + ToString(qz);
+    }
+
+    pub fn WarmCacheSize() -> int32 { return self.WarmCache.Len(); }
+
+    fn StoreWarm() {
+        let next: Map<string, List<float64>> = Map.New();
+        let slots: Map<string, int32> = Map.New();
+        var i: int32 = 0;
+        while (i < self.Contacts.Len()) {
+            let c: Contact = self.Contacts.Get(i);
+            let bA: Body = self.Bodies.Get(c.A);
+            let rec: List<float64> = List.New();
+            rec.Push(c.JN);
+            rec.Push(c.JT1);
+            rec.Push(c.JT2);
+            rec.Push(bA.WorldToLocalX(c.PX, c.PY, c.PZ));
+            rec.Push(bA.WorldToLocalY(c.PX, c.PY, c.PZ));
+            rec.Push(bA.WorldToLocalZ(c.PX, c.PY, c.PZ));
+            next.Set(self.PointKey(c.A, c.B, c.PX, c.PY, c.PZ), rec);
+            i += 1;
+        }
+        self.WarmCache = next;
     }
 
     fn SolveOne(ci: int32) {
@@ -1155,9 +1302,6 @@ pub class World {
         let rvz: float64 = self.RelVelZ(bb, rbx, rby, rbz) - self.RelVelZ(ba, rax, ray, raz);
         let vn: float64 = rvx * c.NX + rvy * c.NY + rvz * c.NZ;
         // vn is driven to c.Bias (>= 0), not to 0: that is the bounce.
-        // Accumulated (clamped) normal impulse: the total can never press the
-        // pair together, only apart. Re-applying a fresh impulse every
-        // iteration is what injects energy into stacks.
         var newJn: float64 = c.JN - (vn - c.Bias) / c.KN;
         if (newJn < 0.0) { newJn = 0.0; }
         let dJn: float64 = newJn - c.JN;
@@ -1167,63 +1311,48 @@ pub class World {
             ba.ContactImpulse(c.NX * dJn, c.NY * dJn, c.NZ * dJn, rax, ray, raz, -1.0);
             bb.ContactImpulse(c.NX * dJn, c.NY * dJn, c.NZ * dJn, rbx, rby, rbz, 1.0);
         }
-
-        // Friction along ONE deterministic tangent. Deriving the tangent from
-        // the current relative velocity (the textbook quick way) makes the
-        // direction flip per iteration on resting contacts, and the resulting
-        // torque noise slowly spins stacks apart.
-    }
-
-    // Friction runs ONCE per contact per step, after the normal impulses have
-    // converged. Folding it into the 8-iteration loop multiplies the friction
-    // impulse by 8 and blows stacks apart; running it on the converged
-    // velocity makes a single un-accumulated impulse both stable and enough.
-    fn SolveFriction(ci: int32) {
-        let c: Contact = self.Contacts.Get(ci);
-        let ba: Body = self.Bodies.Get(c.A);
-        let bb: Body = self.Bodies.Get(c.B);
-        if (ba.InvMass + bb.InvMass == 0.0) { return; }
-        let rax: float64 = c.RAX;
-        let ray: float64 = c.RAY;
-        let raz: float64 = c.RAZ;
-        let rbx: float64 = c.RBX;
-        let rby: float64 = c.RBY;
-        let rbz: float64 = c.RBZ;
-        let jn: float64 = c.JN;
         if (jn <= 0.0) { return; }
-        if (c.Depth <= 0.0) { return; }
+
+        // Coulomb friction on two deterministic tangents, accumulated and
+        // clamped to a circle of radius mu*JN. Two tangents matter: a single
+        // tangent leaves the direction orthogonal to it completely unbraked,
+        // which is how a pile shears sideways; and the accumulation is what
+        // makes the clamp mean "this corner carries this much" instead of
+        // "this iteration adds this much".
+        let mu: float64 = Math.Sqrt(ba.Friction * bb.Friction);
+        let maxF: float64 = mu * jn;
+        var v1: float64 = rvx * c.TX1 + rvy * c.TY1 + rvz * c.TZ1;
+        var n1: float64 = c.JT1 - v1 / c.KT1;
+        let d1: float64 = n1 - c.JT1;
+        c.JT1 = n1;
+        if (d1 != 0.0) {
+            ba.ContactImpulse(c.TX1 * d1, c.TY1 * d1, c.TZ1 * d1, rax, ray, raz, -1.0);
+            bb.ContactImpulse(c.TX1 * d1, c.TY1 * d1, c.TZ1 * d1, rbx, rby, rbz, 1.0);
+        }
         let rvx2: float64 = self.RelVelX(bb, rbx, rby, rbz) - self.RelVelX(ba, rax, ray, raz);
         let rvy2: float64 = self.RelVelY(bb, rbx, rby, rbz) - self.RelVelY(ba, rax, ray, raz);
         let rvz2: float64 = self.RelVelZ(bb, rbx, rby, rbz) - self.RelVelZ(ba, rax, ray, raz);
-        let vnd: float64 = rvx2 * c.NX + rvy2 * c.NY + rvz2 * c.NZ;
-        var tx: float64 = rvx2 - c.NX * vnd;
-        var ty: float64 = rvy2 - c.NY * vnd;
-        var tz: float64 = rvz2 - c.NZ * vnd;
-        let tlen: float64 = Math.Sqrt(tx * tx + ty * ty + tz * tz);
-        if (tlen < 0.01) { return; }
-        tx = tx / tlen;
-        ty = ty / tlen;
-        tz = tz / tlen;
-        let vt: float64 = tlen;
-        let cxt: float64 = ray * tz - raz * ty;
-        let cyt: float64 = raz * tx - rax * tz;
-        let czt: float64 = rax * ty - ray * tx;
-        let dxt: float64 = rby * tz - rbz * ty;
-        let dyt: float64 = rbz * tx - rbx * tz;
-        let dzt: float64 = rbx * ty - rby * tx;
-        let kt: float64 = ba.InvMass + bb.InvMass + ba.InvI * (cxt * cxt + cyt * cyt + czt * czt) + bb.InvI * (dxt * dxt + dyt * dyt + dzt * dzt);
-        if (kt < 0.000001) { return; }
-        let mu: float64 = Math.Sqrt(ba.Friction * bb.Friction);
-        let maxF: float64 = mu * jn;
-        var want: float64 = vt / kt;
-        if (want > maxF) { want = maxF; }
-        c.JT = want;
-        if (want > 0.0) {
-            // t points along the relative tangential velocity (B relative to
-            // A), so the impulse that removes it is -t on B and +t on A.
-            ba.ContactImpulse(-tx * want, -ty * want, -tz * want, rax, ray, raz, -1.0);
-            bb.ContactImpulse(-tx * want, -ty * want, -tz * want, rbx, rby, rbz, 1.0);
+        var v2: float64 = rvx2 * c.TX2 + rvy2 * c.TY2 + rvz2 * c.TZ2;
+        var n2: float64 = c.JT2 - v2 / c.KT2;
+        let d2: float64 = n2 - c.JT2;
+        c.JT2 = n2;
+        if (d2 != 0.0) {
+            ba.ContactImpulse(c.TX2 * d2, c.TY2 * d2, c.TZ2 * d2, rax, ray, raz, -1.0);
+            bb.ContactImpulse(c.TX2 * d2, c.TY2 * d2, c.TZ2 * d2, rbx, rby, rbz, 1.0);
         }
+        let mag: float64 = Math.Sqrt(n1 * n1 + n2 * n2);
+        if (mag > maxF && mag > 0.000000001) {
+            let sc: float64 = maxF / mag;
+            let c1: float64 = n1 * sc;
+            let c2: float64 = n2 * sc;
+            let e1: float64 = c1 - n1;
+            let e2: float64 = c2 - n2;
+            ba.ContactImpulse(c.TX1 * e1 + c.TX2 * e2, c.TY1 * e1 + c.TY2 * e2, c.TZ1 * e1 + c.TZ2 * e2, rax, ray, raz, -1.0);
+            bb.ContactImpulse(c.TX1 * e1 + c.TX2 * e2, c.TY1 * e1 + c.TY2 * e2, c.TZ1 * e1 + c.TZ2 * e2, rbx, rby, rbz, 1.0);
+            c.JT1 = c1;
+            c.JT2 = c2;
+        }
+        c.JT = c.JT1;
     }
 
     fn CorrectPositions() {
@@ -1517,6 +1646,7 @@ pub fn NewWorld() -> World {
         Bodies: List.New(), Contacts: List.New(),
         GravityY: -9.81, Iterations: 8, FixedDt: 1.0 / 60.0,
         Accumulator: 0.0, MaxSubSteps: 6, SleepEnabled: true, Steps: 0,
+        Warm: false, WarmCache: Map.New(), WarmHits: 0,
         Order: List.New(), SortedX: List.New()
     };
     return w;
