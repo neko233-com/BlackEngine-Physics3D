@@ -1,6 +1,6 @@
 [package]
 name = "blackengine-physics3d"
-version = "0.4.0"
+version = "0.4.1"
 entry = "src/Lib.wang"
 description = "Teaching-grade 3D rigid body physics for BlackEngine: spheres, oriented boxes and infinite planes, quaternion rotation, sequential-impulse solver with two-tangent accumulated friction and Baumgarte bias, sleeping, raycast, explosion impulse, engine array connector, plus a netcode layer: deterministic snapshots, state hashes, a per-step command queue and rollback replay"
 authors = ["Neko"]

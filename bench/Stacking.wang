@@ -1,0 +1,104 @@
+// Stacking limit bench (3D): how tall a block tower this solver actually holds,
+// and what warm starting does to it. Run with AOT:
+//   wang build-bin -o out bench/Stacking.wang && out/blackengine-physics3d
+//
+// The numbers this prints are the source of the "Known limits" section in the
+// README. They are not pretty: the solver carries a 4-block stack at the default
+// 8 iterations, needs ~30 for six, and does not hold twelve at any iteration
+// count. Warm starting (`w.Warm = true`) is implemented and does help a resting
+// contact, but it does not move that cliff.
+import "../src/Lib.wang" as p;
+
+fn main() {
+    Io.Println("towers (900 steps, drop in mm / drift in mm)");
+    Io.Println("  boxes iters cold            warm");
+    var boxes: int32 = 2;
+    while (boxes <= 14) {
+        var iters: int32 = 8;
+        while (iters <= 240) {
+            let c: string = Tower(boxes, iters, false);
+            let h: string = Tower(boxes, iters, true);
+            Io.Println("  " + Pad(boxes, 2) + "    " + Pad(iters, 3) + "   " + PadRight(c, 16) + " " + h);
+            iters *= 2;
+        }
+        if (boxes >= 6) { boxes += 6; } else { boxes += 2; }
+    }
+    Io.Println("");
+    Io.Println("warm start cost (400-box pile, steady contacts)");
+    Pile(8, false);
+    Pile(8, true);
+    Pile(30, false);
+    Pile(30, true);
+}
+
+fn Tower(boxes: int32, iters: int32, warm: bool) -> string {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    w.Iterations = iters;
+    w.Warm = warm;
+    var y: float64 = 0.25;
+    var top: int32 = 0;
+    var k: int32 = 0;
+    while (k < boxes) {
+        top = w.AddBox(0.0, y, 0.0, 0.5, 0.25, 0.5, 1.0);
+        y += 0.5;
+        k += 1;
+    }
+    let target: float64 = 0.25 + 0.5 * ((boxes - 1) as float64);
+    var i: int32 = 0;
+    while (i < 900) {
+        w.StepFixed();
+        i += 1;
+    }
+    let drop: float64 = target - w.PosY(top);
+    let drift: float64 = Math.Sqrt(w.PosX(top) * w.PosX(top) + w.PosZ(top) * w.PosZ(top));
+    if (drop > 0.2 || drift > 0.25) { return "fell"; }
+    return "ok " + ToString(Math.Round(drop * 1000.0) as int32) + "/"
+    + ToString(Math.Round(drift * 1000.0) as int32);
+}
+
+fn Pile(iters: int32, warm: bool) {
+    let w: p.World = p.NewWorld();
+    w.AddPlane(0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+    w.Iterations = iters;
+    w.Warm = warm;
+    let side: int32 = 20;
+    var i: int32 = 0;
+    while (i < 400) {
+        w.AddBox(((i % side) as float64) * 1.05, 0.5 + ((i / side) as float64) * 1.05, 0.0, 0.5, 0.5, 0.5, 1.0);
+        i += 1;
+    }
+    var s: int32 = 0;
+    while (s < 120) {
+        w.StepFixed();
+        s += 1;
+    }
+    let t0: int64 = Time.NowMs();
+    var j: int32 = 0;
+    while (j < 300) {
+        w.StepFixed();
+        j += 1;
+    }
+    let ms: int64 = Time.NowMs() - t0;
+    Io.Println("  iters " + Pad(iters, 2) + " warm " + PadRight(ToString(warm), 5)
+    + " contacts " + Pad(w.ContactCount(), 4) + " " + ToString(ms) + " ms / 300 steps");
+}
+
+fn Pad(v: int32, width: int32) -> string {
+    var s: string = ToString(v);
+    while (StrLen(s) < width) {
+        s = " " + s;
+    }
+    return s;
+}
+
+fn PadRight(s: string, width: int32) -> string {
+    var o: string = s;
+    while (StrLen(o) < width) {
+        o = o + " ";
+    }
+    return o;
+}
+fn StrLen(s: string) -> int32 {
+    return s.Split("").Len();
+}

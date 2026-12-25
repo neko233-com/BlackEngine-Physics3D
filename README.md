@@ -112,6 +112,24 @@ Reproduce: `wang build-bin -o /tmp/bp bench/Bench.wang && /tmp/bp/blackengine-ph
 - Static-vs-static pairs are skipped; there is no CCD, so keep speeds under `MAX_SPEED` (120 m/s).
 - Sleeping bodies are woken by contact, not by raycasts.
 
+`bench/Stacking.wang` prints the table these limits come from (AOT, Windows amd64;
+macOS arm64 agrees within a few mm). 900 steps, one box resting on the next:
+
+| boxes | 8 iters | 16 | 32 | 64 | 128 |
+| --- | --- | --- | --- | --- | --- |
+| 2 | ok | ok | ok | ok | ok |
+| 4 | ok | ok | ok | ok | ok |
+| 6 | fell | fell | ok | ok | ok |
+| 12 | fell | fell | fell | fell | fell |
+
+`Warm = true` on the same table: 2 and 4 boxes hold at 8 iterations, 4 boxes already
+fall at 32, and everything above four falls at every iteration count — the cached
+impulse lands on the wrong corner of the manifold often enough to be net torque.
+Two fixes are queued and neither is in yet: persistent manifolds (carry the point
+ids across frames instead of re-deriving them) and shock propagation (solve the
+stack bottom-up with the lower body frozen at infinite mass). Until then, build
+towers out of fewer, larger boxes or pre-fracture them as one rigid body.
+
 ## Wang notes
 
 - No implicit `int32 → float64`; write `steps as float64`.
